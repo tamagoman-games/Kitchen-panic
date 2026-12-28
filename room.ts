@@ -1,5 +1,6 @@
 // ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
-import { SPEED, blocked, type RoomView } from "./shared";
+import { SPEED, blocked, type Item, type RoomView } from "./shared";
+import { act, kitchenView, newKitchen, type Kitchen } from "./kitchen";
 
 export const CONTINUE_AFTER = 30_000;  // 仕様: 切断30秒後に「続行」
 export const LOBBY_DROP = 60_000;      // 仮値: 準備中に切断した人を外すまで
@@ -8,16 +9,16 @@ const SPAWN: [number, number][] = [[1.5,1.5],[2.5,1.5],[1.5,2.5],[2.5,2.5]];
 export interface Player {
   id: string; token: string; name: string; x: number; y: number;
   ready: boolean; connected: boolean; excluded: boolean;
-  lostAt: number; movedAt: number; budget: number;
+  lostAt: number; movedAt: number; budget: number; hold: Item | null;
 }
 export interface State {
   code: string; phase: "lobby" | "playing";
-  players: Player[]; pausedAt: number | null; consents: string[];
+  players: Player[]; pausedAt: number | null; consents: string[]; kitchen: Kitchen;
 }
 
 export class RoomCore {
-  constructor(public s: State) {}
-  static create(code: string) { return new RoomCore({ code, phase: "lobby", players: [], pausedAt: null, consents: [] }); }
+  constructor(public s: State) { s.kitchen ??= newKitchen(); }
+  static create(code: string) { return new RoomCore({ code, phase: "lobby", players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
   private get(id: string) { return this.s.players.find(p => p.id === id); }
   get paused() { return this.s.pausedAt !== null; }
 
@@ -33,7 +34,7 @@ export class RoomCore {
       const n = [0,1,2,3].find(i => !used.has("p" + i))!;
       p = { id: "p" + n, token, name: name.trim().slice(0, 8) || `プレイヤー${n + 1}`,
             x: SPAWN[n][0], y: SPAWN[n][1], ready: false, connected: true, excluded: false,
-            lostAt: 0, movedAt: now, budget: 0 };
+            lostAt: 0, movedAt: now, budget: 0, hold: null };
       this.s.players.push(p);
     }
     this.refresh(now);
@@ -43,6 +44,7 @@ export class RoomCore {
   disconnect(id: string, now: number) {
     const p = this.get(id);
     if (!p || !p.connected) return;
+    this.tick(now);
     p.connected = false; p.ready = false; p.lostAt = now;
     // 停止中にさらに切断したら、30秒と同意を数え直す
     if (this.paused) { this.s.pausedAt = now; this.s.consents = []; }
@@ -60,7 +62,12 @@ export class RoomCore {
     if (!p || this.s.phase !== "lobby") return;
     p.ready = ready;
     const all = this.s.players;
-    if (all.length >= 2 && all.every(q => q.connected && q.ready)) { this.s.phase = "playing"; this.refresh(now); }
+    if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
+      this.s.phase = "playing";
+      this.s.kitchen = newKitchen(); this.s.kitchen.last = now;
+      for (const q of all) q.hold = null;
+      this.refresh(now);
+    }
   }
 
   canContinue(now: number) {
@@ -82,7 +89,8 @@ export class RoomCore {
     if (this.s.phase !== "playing" || this.paused) return;
     this.s.phase = "lobby";
     this.s.players = this.s.players.filter(p => p.connected);
-    for (const p of this.s.players) { p.ready = false; p.excluded = false; }
+    for (const p of this.s.players) { p.ready = false; p.excluded = false; p.hold = null; }
+    this.s.kitchen = newKitchen();
   }
 
   leave(id: string) {
@@ -105,8 +113,24 @@ export class RoomCore {
     return true;
   }
 
+  act(id: string, station: string, now: number) {
+    const p = this.get(id);
+    if (!p?.connected || this.s.phase !== "playing" || this.paused) return;
+    this.tick(now);
+    act(this.s.kitchen, p, station);
+  }
+
+  // 料理中かどうか(画面の秒数を更新するため)
+  get cooking() { return this.s.phase === "playing" && !this.paused && this.s.kitchen.slots.stove.item !== null; }
+
   tick(now: number): boolean {
-    if (this.s.phase !== "lobby") return false;
+    if (this.s.phase !== "lobby") {
+      // 一時停止中は調理の時計を進めない
+      const k = this.s.kitchen;
+      if (!this.paused) k.clock += Math.min(500, Math.max(0, now - k.last));
+      k.last = now;
+      return false;
+    }
     const before = this.s.players.length;
     this.s.players = this.s.players.filter(p => p.connected || now - p.lostAt < LOBBY_DROP);
     return before !== this.s.players.length;
@@ -117,7 +141,8 @@ export class RoomCore {
       code: this.s.code, phase: this.s.phase, paused: this.paused,
       continueIn: this.paused ? Math.max(0, Math.ceil((this.s.pausedAt! + CONTINUE_AFTER - now) / 1000)) : null,
       canContinue: this.canContinue(now), consents: this.s.consents,
-      players: this.s.players.map(({ id, name, x, y, ready, connected }) => ({ id, name, x, y, ready, connected })),
+      players: this.s.players.map(({ id, name, x, y, ready, connected, hold }) => ({ id, name, x, y, ready, connected, hold })),
+      kitchen: kitchenView(this.s.kitchen),
     };
   }
 }

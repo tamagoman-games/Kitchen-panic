@@ -20,3 +20,29 @@ ok(!r.canContinue(90_000), "残り1人では続行しない");
 join("b", 91_000); join("c", 91_000); ok(!r.paused, "復帰で再開");
 r.disconnect("p2", 92_000); r.consent("p0", 130_000); r.consent("p1", 130_000); r.end();
 ok(r.s.players.length === 2 && r.s.phase === "lobby", "営業終了で未復帰者を外す");
+
+// ---- 段階2 ----
+import { STATIONS } from "./shared";
+const g = RoomCore.create("GGGGGG"); let now = 0;
+for (const t of ["a","b"]) g.join(t, "", t, 0);
+g.setReady("p0", true, 0); g.setReady("p1", true, 0);
+const wait = (ms: number) => { for (let i = 0; i < ms; i += 100) g.tick(now += 100); };
+const SIDE: Record<string, [number, number]> = { trash: [1.4, 8.5], table: [10.6, 6.5], plate: [8.5, 3.6], c1: [4.5, 3.6] };
+const at = (id: string, p = "p0") => {
+  const s = STATIONS.find(q => q.id === id)!, q = g.s.players.find(x => x.id === p)!;
+  [q.x, q.y] = SIDE[id] ?? [s.x + 0.5, s.y + 1.4];
+  g.act(p, id, now);
+};
+const me = g.s.players[0], other = g.s.players[1];
+at("bun"); at("c1"); at("c1"); at("c1", "p1");
+ok(me.hold === "bun" && other.hold === null, "同じ物を2人が取れない");
+at("plate");
+at("lettuce"); at("board"); for (let i = 0; i < 4; i++) at("board"); at("board"); ok(me.hold === "cut", "レタスを切る"); at("plate");
+at("patty"); at("stove"); wait(6000); at("stove"); ok(me.hold === "cooked", "パティが焼ける"); at("plate");
+at("plate"); ok(me.hold === "burger", "盛り付け");
+at("table"); ok(g.s.kitchen.served === 1 && me.hold === null, "提供");
+at("patty"); at("stove"); g.disconnect("p1", now); wait(20000); g.join("b", "", "b", now); g.tick(now);
+at("stove"); ok(me.hold === "raw", "一時停止中は焼けない");
+at("stove"); wait(12000); at("stove"); ok((me.hold as string) === "burnt", "焼きすぎると焦げる");
+at("trash"); ok(me.hold === null, "ゴミ箱に捨てる");
+me.x = 1.5; me.y = 1.5; g.act("p0", "bun", now); ok(me.hold === null, "離れた場所は操作できない");

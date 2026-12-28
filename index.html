@@ -21,7 +21,10 @@
            width: 110px; height: 110px; border-radius: 50%; background: #0004; border: 2px solid #fff8; touch-action: none; }
   #knob { position: absolute; left: 33px; top: 33px; width: 40px; height: 40px; border-radius: 50%; background: #fffc; pointer-events: none; }
   @media (hover: hover) and (pointer: fine) { #stick { display: none; } }
-  #pause { position: fixed; inset: 0; background: #000b; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; }
+  #act { position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(60px + env(safe-area-inset-bottom));
+         width: 96px; height: 96px; border-radius: 50%; font-size: 20px; touch-action: none; z-index: 1; }
+  #help { font-size: 11px; }
+  #pause { z-index: 2; position: fixed; inset: 0; background: #000b; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; }
   #rotate { display: none; }
   @media (orientation: portrait) and (pointer: coarse) { #rotate { display: inline; } }
 </style>
@@ -38,8 +41,10 @@
   <div id="game" hidden>
     <div class="bar">コード <b id="code"></b><button id="copy">招待URLをコピー</button><span id="status"></span><span id="rotate">(横向き推奨)</span></div>
     <div class="bar" id="members"></div>
+    <div class="bar" id="help" hidden>パン+切ったレタス+焼いたパティを盛付台へ → バーガーを客席へ(PCはE・Space)</div>
     <div id="map"></div>
     <div class="bar"><button id="ready">準備完了</button><button id="leave">退室</button><button id="end" hidden>テスト営業を終了</button></div>
+    <button id="act" hidden>操作</button>
     <div id="stick"><div id="knob"></div></div>
     <div id="pause" hidden><div id="pauseText"></div><button id="consent">残りのメンバーで続行</button></div>
   </div>

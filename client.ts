@@ -1,5 +1,5 @@
 import * as Phaser from "phaser";
-import { COLS, ROWS, TILE, SPEED, WALLS, blocked, type RoomView } from "./shared";
+import { COLS, ROWS, TILE, SPEED, STATIONS, ITEM_NAME, blocked, distance, reaches, type RoomView, type Station } from "./shared";
 
 const $ = (id: string) => document.getElementById(id)!;
 const input = (id: string) => $(id) as HTMLInputElement;
@@ -10,6 +10,7 @@ let code = "", myId = "", room: RoomView | null = null;
 let me = { x: 1.5, y: 1.5 }, lastRecv = 0, synced = false;
 const keys = new Set<string>();
 const stick = { x: 0, y: 0 };
+let target: Station | null = null;
 
 // ---- 保存(使えない環境でも動くようにする) ----
 function load(store: "session" | "local", key: string) {
@@ -75,12 +76,13 @@ function render() {
   if (!room) return;
   const mine = room.players.find(p => p.id === myId);
   $("code").textContent = room.code;
-  $("status").textContent = room.phase === "lobby" ? "営業準備(2人以上の全員が準備完了で開始)" : "テスト営業中";
+  $("status").textContent = room.phase === "lobby" ? "営業準備(2人以上の全員が準備完了で開始)" : `提供 ${room.kitchen.served}品 / 注文:${room.kitchen.ordering ? "バーガー" : "(次の客を待っています)"}`;
   $("members").textContent = room.players.map(p =>
     `${p.name}${p.id === myId ? "(自分)" : ""}:${!p.connected ? "切断" : room!.phase === "playing" ? "接続中" : p.ready ? "準備OK" : "準備中"}`).join(" / ");
   $("ready").hidden = $("leave").hidden = room.phase !== "lobby";
   $("ready").textContent = mine?.ready ? "準備をやめる" : "準備完了";
   $("end").hidden = room.phase !== "playing";
+  $("act").hidden = $("help").hidden = room.phase !== "playing";
   $("pause").hidden = !room.paused;
   if (room.paused) {
     const lost = room.players.filter(p => !p.connected).map(p => p.name).join("、");
@@ -96,11 +98,19 @@ class Kitchen extends Phaser.Scene {
   private chars = new Map<string, Phaser.GameObjects.Container>();
   private sentAt = 0;
   private sent = "";
+  private labels = new Map<string, Phaser.GameObjects.Text>();
+  private mark!: any;
   create() {
     const g = this.add.graphics();
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++)
       g.fillStyle((x + y) % 2 ? 0xf3e3c3 : 0xf8ecd2).fillRect(x * TILE, y * TILE, TILE, TILE);
-    for (const [x, y] of WALLS) g.fillStyle(0x8a6a4a).fillRect(x * TILE, y * TILE, TILE, TILE);
+    for (const s of STATIONS) {
+      g.fillStyle(s.kind === "table" ? 0xb5654a : s.kind === "stove" ? 0x555555 : 0x8a6a4a)
+        .fillRect(s.x * TILE + 1, s.y * TILE + 1, TILE - 2, TILE - 2);
+      this.labels.set(s.id, this.add.text((s.x + 0.5) * TILE, (s.y + 0.5) * TILE, s.name,
+        { fontSize: "15px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5));
+    }
+    this.mark = this.add.rectangle(0, 0, TILE, TILE).setStrokeStyle(5, 0xffd400).setVisible(false);
   }
   update(time: number, delta: number) {
     if (!room || !synced) return;
@@ -117,6 +127,23 @@ class Kitchen extends Phaser.Scene {
     if (time - this.sentAt > 66 && pos !== this.sent && !room.paused) {
       send({ t: "move", x: me.x, y: me.y }); this.sent = pos; this.sentAt = time;
     }
+    // 届く中で一番近い場所を光らせる
+    target = room.phase === "playing" && !room.paused
+      ? STATIONS.filter(s => reaches(me.x, me.y, s)).sort((a, b) => distance(me.x, me.y, a) - distance(me.x, me.y, b))[0] ?? null
+      : null;
+    this.mark.setVisible(!!target);
+    if (target) this.mark.setPosition((target.x + 0.5) * TILE, (target.y + 0.5) * TILE);
+    for (const s of STATIONS) {
+      const v = room.kitchen.slots[s.id];
+      let text = s.name;
+      if (v.item) text += "\n" + ITEM_NAME[v.item];
+      if (s.id === "board" && v.item === "lettuce") text += ` ${v.cuts}/4`;
+      if (s.id === "stove" && v.item === "raw") text += ` ${v.sec}秒`;
+      if (v.parts.length) text += "\n" + v.parts.map(i => ITEM_NAME[i][0]).join("+");
+      if (s.kind === "table" && room.phase === "playing" && room.kitchen.ordering) text += "\n注文中!";
+      const label = this.labels.get(s.id)!;
+      if (label.text !== text) label.setText(text);
+    }
     const alive = new Set(room.players.map(p => p.id));
     for (const [id, c] of this.chars) if (!alive.has(id)) { c.destroy(); this.chars.delete(id); }
     for (const p of room.players) {
@@ -127,7 +154,7 @@ class Kitchen extends Phaser.Scene {
         c = this.add.container(p.x * TILE, p.y * TILE, [body, label]);
         this.chars.set(p.id, c);
       }
-      (c.list[1] as Phaser.GameObjects.Text).setText(p.name);
+      (c.list[1] as Phaser.GameObjects.Text).setText(p.hold ? `${p.name}[${ITEM_NAME[p.hold]}]` : p.name);
       const t = p.id === myId ? me : p;
       const k = p.id === myId ? 1 : Math.min(1, delta / 80);  // 他の人は滑らかに追従
       c.x += (t.x * TILE - c.x) * k; c.y += (t.y * TILE - c.y) * k;
@@ -143,6 +170,11 @@ new Phaser.Game({
 
 // ---- 操作 ----
 addEventListener("keydown", e => { if (!(e.target instanceof HTMLInputElement)) keys.add(e.key.toLowerCase()); });
+const doAct = () => { if (target) { send({ t: "move", x: me.x, y: me.y }); send({ t: "act", station: target.id }); } };
+addEventListener("keydown", e => {
+  if (!e.repeat && (e.key === "e" || e.key === "E" || e.key === " ") && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); doAct(); }
+});
+$("act").addEventListener("pointerdown", e => { e.preventDefault(); doAct(); });
 addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
 addEventListener("blur", () => keys.clear());
 
