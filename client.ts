@@ -1,0 +1,203 @@
+import * as Phaser from "phaser";
+import { COLS, ROWS, TILE, SPEED, WALLS, blocked, type RoomView } from "./shared";
+
+const $ = (id: string) => document.getElementById(id)!;
+const input = (id: string) => $(id) as HTMLInputElement;
+const COLORS = [0xe8604c, 0x3f8fd2, 0x4caf6a, 0xe3a21a];
+
+let ws: WebSocket | null = null;
+let code = "", myId = "", room: RoomView | null = null;
+let me = { x: 1.5, y: 1.5 }, lastRecv = 0, synced = false;
+const keys = new Set<string>();
+const stick = { x: 0, y: 0 };
+
+// ---- 保存(使えない環境でも動くようにする) ----
+function load(store: "session" | "local", key: string) {
+  try { return (store === "session" ? sessionStorage : localStorage).getItem(key) ?? ""; } catch { return ""; }
+}
+function keep(store: "session" | "local", key: string, v: string) {
+  try { (store === "session" ? sessionStorage : localStorage).setItem(key, v); } catch { /* 保存なしで続行 */ }
+}
+const newToken = () => [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, "0")).join("");
+let token = "", alt = "";
+
+// ---- 接続 ----
+function connect() {
+  if (!code) return;
+  const old = ws; ws = null; old?.close();
+  synced = false;
+  const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?code=${code}`);
+  ws = sock; lastRecv = Date.now();
+  sock.onopen = () => sock.send(JSON.stringify({ t: "join", token, alt, name: input("name").value }));
+  sock.onmessage = e => {
+    if (sock !== ws) return;
+    lastRecv = Date.now();
+    const m = JSON.parse(e.data);
+    if (m.t === "welcome") {
+      myId = m.id; keep("session", "kp-" + code, token); keep("local", "kp-" + code, token);
+      history.replaceState(null, "", "?room=" + code);
+      $("title").hidden = true; $("game").hidden = false;
+    } else if (m.t === "state") {
+      room = m.room;
+      const mine = room!.players.find(p => p.id === myId);
+      if (mine && !synced) { me = { x: mine.x, y: mine.y }; synced = true; }
+      render();
+    } else if (m.t === "fix") me = { x: m.x, y: m.y };
+    else if (m.t === "error") backToTitle(m.message);
+  };
+  sock.onclose = ev => {
+    if (sock !== ws) return;
+    ws = null; synced = false;
+    if (ev.code === 4000) return backToTitle("別の画面で接続されました");
+    if (code) { $("status").textContent = "再接続しています…"; setTimeout(() => { if (!ws && code) connect(); }, 1500); }
+  };
+}
+const send = (m: object) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+
+function backToTitle(message: string) {
+  code = ""; room = null; const old = ws; ws = null; old?.close();
+  history.replaceState(null, "", "/");
+  $("title").hidden = false; $("game").hidden = true; $("error").textContent = message;
+}
+
+function enter(c: string) {
+  if (!/^[A-Z2-9]{6}$/.test(c)) { $("error").textContent = "招待コードは6文字です"; return; }
+  code = c; $("error").textContent = "";
+  keep("local", "kp-name", input("name").value);
+  const saved = load("session", "kp-" + c);
+  token = saved || newToken();
+  alt = load("local", "kp-" + c);  // タブを閉じて戻った場合の復帰用
+  connect();
+}
+
+// ---- 画面表示 ----
+function render() {
+  if (!room) return;
+  const mine = room.players.find(p => p.id === myId);
+  $("code").textContent = room.code;
+  $("status").textContent = room.phase === "lobby" ? "営業準備(2人以上の全員が準備完了で開始)" : "テスト営業中";
+  $("members").textContent = room.players.map(p =>
+    `${p.name}${p.id === myId ? "(自分)" : ""}:${!p.connected ? "切断" : room!.phase === "playing" ? "接続中" : p.ready ? "準備OK" : "準備中"}`).join(" / ");
+  $("ready").hidden = $("leave").hidden = room.phase !== "lobby";
+  $("ready").textContent = mine?.ready ? "準備をやめる" : "準備完了";
+  $("end").hidden = room.phase !== "playing";
+  $("pause").hidden = !room.paused;
+  if (room.paused) {
+    const lost = room.players.filter(p => !p.connected).map(p => p.name).join("、");
+    $("pauseText").textContent = `${lost}さんの復帰を待っています…` + (room.continueIn ? ` ${room.continueIn}秒` : "");
+    const connected = room.players.filter(p => p.connected).length;
+    $("consent").hidden = !room.canContinue;
+    $("consent").textContent = `残りのメンバーで続行(同意 ${room.consents.length}/${connected})`;
+  }
+}
+
+// ---- マップ ----
+class Kitchen extends Phaser.Scene {
+  private chars = new Map<string, Phaser.GameObjects.Container>();
+  private sentAt = 0;
+  private sent = "";
+  create() {
+    const g = this.add.graphics();
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++)
+      g.fillStyle((x + y) % 2 ? 0xf3e3c3 : 0xf8ecd2).fillRect(x * TILE, y * TILE, TILE, TILE);
+    for (const [x, y] of WALLS) g.fillStyle(0x8a6a4a).fillRect(x * TILE, y * TILE, TILE, TILE);
+  }
+  update(time: number, delta: number) {
+    if (!room || !synced) return;
+    let dx = stick.x + (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0);
+    let dy = stick.y + (keys.has("s") || keys.has("arrowdown") ? 1 : 0) - (keys.has("w") || keys.has("arrowup") ? 1 : 0);
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    if (!room.paused && len > 0.1) {
+      const step = SPEED * Math.min(delta, 50) / 1000;
+      if (!blocked(me.x + dx * step, me.y)) me.x += dx * step;
+      if (!blocked(me.x, me.y + dy * step)) me.y += dy * step;
+    }
+    const pos = `${me.x.toFixed(3)},${me.y.toFixed(3)}`;
+    if (time - this.sentAt > 66 && pos !== this.sent && !room.paused) {
+      send({ t: "move", x: me.x, y: me.y }); this.sent = pos; this.sentAt = time;
+    }
+    const alive = new Set(room.players.map(p => p.id));
+    for (const [id, c] of this.chars) if (!alive.has(id)) { c.destroy(); this.chars.delete(id); }
+    for (const p of room.players) {
+      let c = this.chars.get(p.id);
+      if (!c) {
+        const body = this.add.rectangle(0, 0, TILE * 0.64, TILE * 0.64, COLORS[Number(p.id[1])]);
+        const label = this.add.text(0, -TILE * 0.5, "", { fontSize: "18px", color: "#222", stroke: "#fff", strokeThickness: 4 }).setOrigin(0.5);
+        c = this.add.container(p.x * TILE, p.y * TILE, [body, label]);
+        this.chars.set(p.id, c);
+      }
+      (c.list[1] as Phaser.GameObjects.Text).setText(p.name);
+      const t = p.id === myId ? me : p;
+      const k = p.id === myId ? 1 : Math.min(1, delta / 80);  // 他の人は滑らかに追従
+      c.x += (t.x * TILE - c.x) * k; c.y += (t.y * TILE - c.y) * k;
+      c.alpha = p.connected ? 1 : 0.35;
+    }
+  }
+}
+new Phaser.Game({
+  type: Phaser.AUTO, parent: "map", width: COLS * TILE, height: ROWS * TILE, scene: Kitchen,
+  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+  input: { keyboard: false },
+});
+
+// ---- 操作 ----
+addEventListener("keydown", e => { if (!(e.target instanceof HTMLInputElement)) keys.add(e.key.toLowerCase()); });
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+addEventListener("blur", () => keys.clear());
+
+const pad = $("stick"), knob = $("knob");
+let pointer: number | null = null;
+function moveStick(e: PointerEvent) {
+  if (e.pointerId !== pointer) return;
+  const r = pad.getBoundingClientRect(), max = r.width / 2;
+  let x = (e.clientX - r.left - max) / max, y = (e.clientY - r.top - max) / max;
+  const len = Math.hypot(x, y); if (len > 1) { x /= len; y /= len; }
+  stick.x = x; stick.y = y;
+  knob.style.transform = `translate(${x * max * 0.6}px, ${y * max * 0.6}px)`;
+}
+function releaseStick(e: PointerEvent) {
+  if (e.pointerId !== pointer) return;
+  pointer = null; stick.x = stick.y = 0; knob.style.transform = "";
+}
+pad.addEventListener("pointerdown", e => { pointer = e.pointerId; pad.setPointerCapture(pointer); moveStick(e); });
+pad.addEventListener("pointermove", moveStick);
+pad.addEventListener("pointerup", releaseStick);
+pad.addEventListener("pointercancel", releaseStick);
+
+$("create").onclick = async () => {
+  try {
+    const r = await fetch("/api/create", { method: "POST" });
+    if (!r.ok) throw new Error();
+    enter((await r.json() as { code: string }).code);
+  } catch { $("error").textContent = "ルームを作れませんでした"; }
+};
+$("join").onclick = () => enter(input("joinCode").value.trim().toUpperCase());
+$("ready").onclick = () => send({ t: "ready", ready: !room?.players.find(p => p.id === myId)?.ready });
+$("consent").onclick = () => send({ t: "consent" });
+$("end").onclick = () => send({ t: "end" });
+$("leave").onclick = () => { send({ t: "leave" }); backToTitle(""); };
+$("copy").onclick = async () => {
+  const url = `${location.origin}/?room=${code}`;
+  try { await navigator.clipboard.writeText(url); $("copy").textContent = "コピーしました"; }
+  catch { prompt("このURLを送ってください", url); }
+  setTimeout(() => ($("copy").textContent = "招待URLをコピー"), 1500);
+};
+
+// 生存確認と、アプリ切り替えから戻ったときの再接続
+setInterval(() => {
+  if (!code) return;
+  if (ws && Date.now() - lastRecv > 6000) connect();
+  else send({ t: "ping" });
+}, 2000);
+document.addEventListener("visibilitychange", () => {
+  keys.clear();
+  if (!document.hidden && code && (!ws || Date.now() - lastRecv > 3000)) connect();
+});
+
+input("name").value = load("local", "kp-name");
+const invited = new URLSearchParams(location.search).get("room");
+if (invited) {
+  input("joinCode").value = invited.toUpperCase();
+  if (load("session", "kp-" + invited.toUpperCase())) enter(invited.toUpperCase());  // 再読み込みからの復帰
+}

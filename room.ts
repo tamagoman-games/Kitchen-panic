@@ -1,0 +1,123 @@
+// ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
+import { SPEED, blocked, type RoomView } from "./shared";
+
+export const CONTINUE_AFTER = 30_000;  // 仕様: 切断30秒後に「続行」
+export const LOBBY_DROP = 60_000;      // 仮値: 準備中に切断した人を外すまで
+const SPAWN: [number, number][] = [[1.5,1.5],[2.5,1.5],[1.5,2.5],[2.5,2.5]];
+
+export interface Player {
+  id: string; token: string; name: string; x: number; y: number;
+  ready: boolean; connected: boolean; excluded: boolean;
+  lostAt: number; movedAt: number; budget: number;
+}
+export interface State {
+  code: string; phase: "lobby" | "playing";
+  players: Player[]; pausedAt: number | null; consents: string[];
+}
+
+export class RoomCore {
+  constructor(public s: State) {}
+  static create(code: string) { return new RoomCore({ code, phase: "lobby", players: [], pausedAt: null, consents: [] }); }
+  private get(id: string) { return this.s.players.find(p => p.id === id); }
+  get paused() { return this.s.pausedAt !== null; }
+
+  join(token: string, alt: string, name: string, now: number): { id: string } | { error: string } {
+    let p = this.s.players.find(q => q.token === token)
+         ?? this.s.players.find(q => !q.connected && alt !== "" && q.token === alt);
+    if (p) {
+      p.token = token; p.connected = true; p.excluded = false; p.movedAt = now; p.budget = 0;
+    } else {
+      if (this.s.phase === "playing") return { error: "営業中は参加できません" };
+      if (this.s.players.length >= 4) return { error: "このルームは満員です(4人まで)" };
+      const used = new Set(this.s.players.map(q => q.id));
+      const n = [0,1,2,3].find(i => !used.has("p" + i))!;
+      p = { id: "p" + n, token, name: name.trim().slice(0, 8) || `プレイヤー${n + 1}`,
+            x: SPAWN[n][0], y: SPAWN[n][1], ready: false, connected: true, excluded: false,
+            lostAt: 0, movedAt: now, budget: 0 };
+      this.s.players.push(p);
+    }
+    this.refresh(now);
+    return { id: p.id };
+  }
+
+  disconnect(id: string, now: number) {
+    const p = this.get(id);
+    if (!p || !p.connected) return;
+    p.connected = false; p.ready = false; p.lostAt = now;
+    // 停止中にさらに切断したら、30秒と同意を数え直す
+    if (this.paused) { this.s.pausedAt = now; this.s.consents = []; }
+    this.refresh(now);
+  }
+
+  private refresh(now: number) {
+    const missing = this.s.phase === "playing" && this.s.players.some(p => !p.connected && !p.excluded);
+    if (missing) this.s.pausedAt ??= now;
+    else { this.s.pausedAt = null; this.s.consents = []; }
+  }
+
+  setReady(id: string, ready: boolean, now: number) {
+    const p = this.get(id);
+    if (!p || this.s.phase !== "lobby") return;
+    p.ready = ready;
+    const all = this.s.players;
+    if (all.length >= 2 && all.every(q => q.connected && q.ready)) { this.s.phase = "playing"; this.refresh(now); }
+  }
+
+  canContinue(now: number) {
+    // 残り1人での続行は未決定のため、2人以上のときだけ
+    return this.paused && now - this.s.pausedAt! >= CONTINUE_AFTER
+      && this.s.players.filter(p => p.connected).length >= 2;
+  }
+
+  consent(id: string, now: number) {
+    if (!this.get(id)?.connected || !this.canContinue(now)) return;
+    if (!this.s.consents.includes(id)) this.s.consents.push(id);
+    if (this.s.players.filter(p => p.connected).every(p => this.s.consents.includes(p.id))) {
+      for (const p of this.s.players) if (!p.connected) p.excluded = true;
+      this.refresh(now);
+    }
+  }
+
+  end() {  // テスト営業の終了。戻っていない人は参加者から外す
+    if (this.s.phase !== "playing" || this.paused) return;
+    this.s.phase = "lobby";
+    this.s.players = this.s.players.filter(p => p.connected);
+    for (const p of this.s.players) { p.ready = false; p.excluded = false; }
+  }
+
+  leave(id: string) {
+    if (this.s.phase === "lobby") this.s.players = this.s.players.filter(p => p.id !== id);
+  }
+
+  // 移動をサーバー側で確認する。速すぎる移動と壁抜けは拒否
+  move(id: string, x: number, y: number, now: number): boolean {
+    const p = this.get(id);
+    if (!p || !p.connected) return false;
+    p.budget = Math.min(SPEED * 0.6, p.budget + Math.max(0, now - p.movedAt) / 1000 * SPEED * 1.25);
+    p.movedAt = now;
+    if (this.paused || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const dist = Math.hypot(x - p.x, y - p.y);
+    if (dist > p.budget + 0.05) return false;
+    const steps = Math.max(1, Math.ceil(dist / 0.1));
+    for (let i = 1; i <= steps; i++)
+      if (blocked(p.x + (x - p.x) * i / steps, p.y + (y - p.y) * i / steps)) return false;
+    p.budget = Math.max(0, p.budget - dist); p.x = x; p.y = y;
+    return true;
+  }
+
+  tick(now: number): boolean {
+    if (this.s.phase !== "lobby") return false;
+    const before = this.s.players.length;
+    this.s.players = this.s.players.filter(p => p.connected || now - p.lostAt < LOBBY_DROP);
+    return before !== this.s.players.length;
+  }
+
+  view(now: number): RoomView {
+    return {
+      code: this.s.code, phase: this.s.phase, paused: this.paused,
+      continueIn: this.paused ? Math.max(0, Math.ceil((this.s.pausedAt! + CONTINUE_AFTER - now) / 1000)) : null,
+      canContinue: this.canContinue(now), consents: this.s.consents,
+      players: this.s.players.map(({ id, name, x, y, ready, connected }) => ({ id, name, x, y, ready, connected })),
+    };
+  }
+}
