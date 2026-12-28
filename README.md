@@ -31,3 +31,4 @@
 
 ## ファイル
 worker.ts(サーバー)/ room.ts(ルールの本体)/ client.ts(画面)/ shared.ts(共通)/ room.test.ts(`npm test`)
+
