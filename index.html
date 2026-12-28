@@ -13,8 +13,9 @@
   html, body { margin: 0; height: 100%; font-family: sans-serif; background: #2e2620; color: #fff; }
   body:has(#game[hidden]) { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   button, input { font-size: 16px; padding: 8px 14px; border-radius: 8px; border: 0; }
+  button:disabled { opacity: .4; }
   button { background: #ffb347; color: #222; min-height: 40px; }
-  #title { max-width: 340px; margin: auto; padding: 12px; display: grid; gap: 8px; text-align: center; }
+  #title { max-width: 340px; margin: auto; max-height: 100%; overflow-y: auto; padding: 12px; display: grid; gap: 8px; text-align: center; }
   h1 { margin: 4px; font-size: 24px; }
   #game { position: fixed; inset: 0; display: flex; flex-direction: column; touch-action: none;
           padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
@@ -39,17 +40,21 @@
   <div id="title">
     <h1>KITCHEN PANIC</h1>
     <input id="name" maxlength="8" placeholder="名前(8文字まで)">
-    <button id="create">ルームを作る</button>
+    <button id="create">新しいお店を作る</button>
+    <input id="shopKey" maxlength="24" placeholder="お店の鍵" autocapitalize="characters" autocomplete="off">
+    <button id="open">鍵で続きを開く</button>
     <input id="joinCode" maxlength="6" placeholder="招待コード" autocapitalize="characters">
     <button id="join">招待コードで参加</button>
     <div id="error" role="alert"></div>
   </div>
   <div id="game" hidden>
-    <div class="bar"><b id="status"></b><span>コード <b id="code"></b></span><button id="copy">招待URLをコピー</button>
+    <div class="bar"><b id="status"></b><span>コード <b id="code"></b></span><button id="copy">招待URLをコピー</button><button id="copyKey">店の鍵をコピー</button><button id="view">全体を見る</button>
       <button id="ready">準備完了</button><button id="length"></button><button id="leave">退室</button><button id="end" hidden>打ち切り</button></div>
     <div id="lobbyInfo"><div class="bar" id="members"></div>
+      <div class="bar"><b id="money"></b><button id="buy-bun"></button><button id="buy-lettuce"></button><button id="buy-patty"></button></div>
       <div class="bar">注文を取る → パン+切レタス+焼パティを盛付台へ → 客席へ → 会計 → 片付け</div>
       <div class="bar" id="rotate">スマホを横向きにすると大きくなります</div></div>
+    <div class="bar" id="orders" hidden></div>
     <div id="map"></div>
     <button id="act" hidden>操作</button>
     <div id="stick"><div id="knob"></div></div>

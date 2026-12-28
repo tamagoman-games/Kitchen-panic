@@ -1,5 +1,5 @@
 // ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
-import { SPEED, blocked, type Item, type RoomView } from "./shared";
+import { SPEED, COST, LOT, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type RoomView, type Shop } from "./shared";
 import { act, finish, kitchenView, newKitchen, update, type Kitchen } from "./kitchen";
 
 export const CONTINUE_AFTER = 30_000;  // 仕様: 切断30秒後に「続行」
@@ -14,15 +14,12 @@ export interface Player {
 export interface State {
   code: string; phase: "lobby" | "playing" | "result"; day: number; short: boolean;
   players: Player[]; pausedAt: number | null; consents: string[]; kitchen: Kitchen;
+  key: string; shop: Shop; backup: Shop | null;
 }
 
 export class RoomCore {
-  constructor(public s: State) {
-    // 前の版で作ったルームの形を補う
-    if (!s.kitchen?.tables) { s.kitchen = newKitchen(); if (s.phase === "playing") s.phase = "lobby"; }
-    s.day ??= 1; s.short ??= false;
-  }
-  static create(code: string) { return new RoomCore({ code, phase: "lobby", day: 1, short: false, players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
+  constructor(public s: State) {}
+  static create(code: string, key = "") { return new RoomCore({ code, key, shop: newShop(), backup: null, phase: "lobby", day: 1, short: false, players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
   private get(id: string) { return this.s.players.find(p => p.id === id); }
   get paused() { return this.s.pausedAt !== null; }
 
@@ -69,6 +66,7 @@ export class RoomCore {
     if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
       this.s.phase = "playing";
       this.s.kitchen = newKitchen(this.s.short ? 180_000 : 600_000, all.length); this.s.kitchen.last = now;
+      this.s.backup = structuredClone(this.s.shop);  // 中断時に戻す用
       for (const q of all) q.hold = null;
       this.refresh(now);
     }
@@ -96,6 +94,8 @@ export class RoomCore {
 
   private close() {  // 集計へ。戻っていない人は参加者から外す
     this.s.phase = "result";
+    this.s.shop.money += this.s.kitchen.sum.sales;
+    this.s.backup = null;
     this.s.players = this.s.players.filter(p => p.connected);
     for (const p of this.s.players) { p.ready = false; p.excluded = false; p.hold = null; }
     this.refresh(0);
@@ -103,7 +103,21 @@ export class RoomCore {
 
   nextDay() {
     if (this.s.phase !== "result") return;
-    this.s.phase = "lobby"; this.s.day++; this.s.kitchen = newKitchen();
+    this.s.phase = "lobby"; this.s.day++; this.s.kitchen = newKitchen(); this.s.shop.spent = 0;
+  }
+
+  buy(item: string) {  // 仕入れは準備中だけ。所持金はマイナスにしない
+    const i = INGREDIENTS.find(x => x === item) as Ingredient | undefined, shop = this.s.shop;
+    if (this.s.phase !== "lobby" || !i || shop.money < COST[i] * LOT) return;
+    shop.money -= COST[i] * LOT; shop.spent += COST[i] * LOT;
+    shop.stock[i] += LOT; shop.boughtDay[i] = this.s.day;
+  }
+
+  // 誰も接続していない店を鍵で開き直す。営業途中だった日は開始前に戻す
+  reopen(code: string) {
+    if (this.s.phase === "playing" && this.s.backup) { this.s.shop = this.s.backup; this.s.kitchen = newKitchen(); this.s.phase = "lobby"; }
+    this.nextDay();
+    this.s.backup = null; this.s.code = code; this.s.players = []; this.s.pausedAt = null; this.s.consents = [];
   }
 
   setShort(on: boolean) {
@@ -136,7 +150,7 @@ export class RoomCore {
     const p = this.get(id);
     if (!p?.connected || this.s.phase !== "playing" || this.paused) return;
     this.tick(now);
-    act(this.s.kitchen, p, station);
+    act(this.s.kitchen, p, station, this.s.shop);
   }
 
   // 営業中は画面の秒数を更新する
@@ -161,7 +175,7 @@ export class RoomCore {
 
   view(now: number): RoomView {
     return {
-      code: this.s.code, phase: this.s.phase, paused: this.paused, day: this.s.day, short: this.s.short,
+      code: this.s.code, phase: this.s.phase, paused: this.paused, day: this.s.day, short: this.s.short, shop: this.s.shop,
       continueIn: this.paused ? Math.max(0, Math.ceil((this.s.pausedAt! + CONTINUE_AFTER - now) / 1000)) : null,
       canContinue: this.canContinue(now), consents: this.s.consents,
       players: this.s.players.map(({ id, name, x, y, ready, connected, hold }) => ({ id, name, x, y, ready, connected, hold })),

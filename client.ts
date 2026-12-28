@@ -1,5 +1,5 @@
 import * as Phaser from "phaser";
-import { COLS, ROWS, TILE, SPEED, STATIONS, ITEM_NAME, blocked, distance, reaches, type RoomView, type Station } from "./shared";
+import { COLS, ROWS, TILE, SPEED, STATIONS, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, type RoomView, type Station } from "./shared";
 
 const $ = (id: string) => document.getElementById(id)!;
 const input = (id: string) => $(id) as HTMLInputElement;
@@ -11,6 +11,7 @@ let me = { x: 1.5, y: 1.5 }, lastRecv = 0, synced = false;
 const keys = new Set<string>();
 const stick = { x: 0, y: 0 };
 let target: Station | null = null;
+let follow = true;  // 自分を追いかけて拡大
 
 // ---- 保存(使えない環境でも動くようにする) ----
 function load(store: "session" | "local", key: string) {
@@ -29,13 +30,13 @@ function connect() {
   synced = false;
   const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?code=${code}`);
   ws = sock; lastRecv = Date.now();
-  sock.onopen = () => sock.send(JSON.stringify({ t: "join", token, alt, name: input("name").value }));
+  sock.onopen = () => sock.send(JSON.stringify({ t: "join", code, token, alt, name: input("name").value }));
   sock.onmessage = e => {
     if (sock !== ws) return;
     lastRecv = Date.now();
     const m = JSON.parse(e.data);
     if (m.t === "welcome") {
-      myId = m.id; keep("session", "kp-" + code, token); keep("local", "kp-" + code, token);
+      myId = m.id; keep("local", "kp-shopkey", m.key); input("shopKey").value = m.key; keep("session", "kp-" + code, token); keep("local", "kp-" + code, token);
       history.replaceState(null, "", "?room=" + code);
       $("title").hidden = true; $("game").hidden = false;
     } else if (m.t === "state") {
@@ -82,16 +83,29 @@ function render() {
     room.phase === "result" ? `${room.day}日目 集計` :
     `${k.remain ? (k.lastOrder ? "受付終了 " : "残り ") + clock : "閉店作業"} 売上¥${k.sum.sales} 提供${k.sum.served}`;
   $("lobbyInfo").hidden = room.phase !== "lobby";
+  const shop = room.shop;
+  $("money").textContent = `所持金 ¥${shop.money}`;
+  for (const i of INGREDIENTS) {
+    const b = $("buy-" + i) as HTMLButtonElement;
+    b.textContent = `${INGREDIENT_NAME[i]} ${shop.stock[i]} → +${LOT}(¥${COST[i] * LOT})`;
+    b.disabled = shop.money < COST[i] * LOT;
+  }
+  // 画面外の客席もわかるように一覧で出す
+  $("orders").hidden = room.phase !== "playing";
+  $("orders").textContent = Object.entries(k.tables).filter(([, t]) => t.state !== "empty" && t.state !== "eat").map(([id, t]) =>
+    `客席${id[1]}:${t.state === "order" ? "注文!" : t.state === "wait" ? `${ITEM_NAME[t.dish]}${t.sec}秒` : t.state === "pay" ? "会計" : "片付け"}`).join("  ") || "お客さん待ち";
+  $("orders").textContent += `  |  在庫 パン${shop.stock.bun} レタス${shop.stock.lettuce} 肉${shop.stock.patty}`;
   $("length").textContent = room.short ? "営業時間: お試し3分" : "営業時間: 10分";
   $("result").hidden = room.phase !== "result";
   if (room.phase === "result") {
     const s = k.sum;
     $("resultText").textContent = [`${room.day}日目の結果`, `売上 ¥${s.sales}`, `提供 ${s.served}品 / 帰った客 ${s.lost}組`,
-      `満足 ${s.happy} ・ ふつう ${s.normal} ・ 不満 ${s.unhappy}`].join("\n");
+      `満足 ${s.happy} ・ ふつう ${s.normal} ・ 不満 ${s.unhappy}`,
+      `仕入れ代 ¥${shop.spent} / 利益 ¥${s.sales - shop.spent}`, `所持金 ¥${shop.money}(保存済み)`].join("\n");
   }
   $("members").textContent = room.players.map(p =>
     `${p.name}${p.id === myId ? "(自分)" : ""}:${!p.connected ? "切断" : room!.phase === "playing" ? "接続中" : p.ready ? "準備OK" : "準備中"}`).join(" / ");
-  $("ready").hidden = $("leave").hidden = $("length").hidden = $("copy").hidden = room.phase !== "lobby";
+  $("ready").hidden = $("leave").hidden = $("length").hidden = $("copy").hidden = $("copyKey").hidden = room.phase !== "lobby";
   $("ready").textContent = mine?.ready ? "準備をやめる" : "準備完了";
   $("end").hidden = room.phase !== "playing";
   $("act").hidden = $("stick").hidden = room.phase === "result";
@@ -121,7 +135,7 @@ class Kitchen extends Phaser.Scene {
       g.fillStyle(s.kind === "table" ? 0xb5654a : s.kind === "stove" ? 0x555555 : 0x8a6a4a)
         .fillRect(s.x * TILE + 1, s.y * TILE + 1, TILE - 2, TILE - 2);
       this.labels.set(s.id, this.add.text((s.x + 0.5) * TILE, (s.y + 0.5) * TILE, s.name,
-        { fontSize: "20px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5));
+        { resolution: 2, fontSize: "20px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5));
     }
     this.mark = this.add.rectangle(0, 0, TILE, TILE).setStrokeStyle(5, 0xffd400).setVisible(false);
   }
@@ -151,11 +165,12 @@ class Kitchen extends Phaser.Scene {
       let text = s.name;
       if (v.item) text += "\n" + ITEM_NAME[v.item];
       if (s.id === "board" && v.item === "lettuce") text += ` ${v.cuts}/4`;
+      if (s.id === "soup" && v.cuts) text += `\n${v.cuts}/3`;
       if (s.id === "stove" && v.item === "raw") text += ` ${v.sec}秒`;
       if (v.parts.length) text += "\n" + v.parts.map(i => ITEM_NAME[i][0]).join("+");
       const t = room.kitchen.tables[s.id];
       if (t && room.phase === "playing") {
-        const words = { empty: "", order: `注文!${t.sec}`, wait: `バーガー${t.sec}`, eat: "食事中", pay: "会計!", dirty: "片付け" };
+        const words = { empty: "", order: `注文!${t.sec}`, wait: `${ITEM_NAME[t.dish]}${t.sec}`, eat: "食事中", pay: "会計!", dirty: "片付け" };
         if (t.state !== "empty") text += "\n" + words[t.state];
       }
       const label = this.labels.get(s.id)!;
@@ -177,11 +192,17 @@ class Kitchen extends Phaser.Scene {
       c.x += (t.x * TILE - c.x) * k; c.y += (t.y * TILE - c.y) * k;
       c.alpha = p.connected ? 1 : 0.35;
     }
+    // カメラ: 拡大時は横7マス×縦5.5マスが入る大きさで自分を追う
+    const w = this.scale.width, h = this.scale.height, mw = COLS * TILE, mh = ROWS * TILE;
+    const fit = Math.min(w / mw, h / mh);
+    const zoom = follow ? Math.max(fit, Math.min(w / (7 * TILE), h / (5.5 * TILE))) : fit;
+    const center = (pos: number, view: number, size: number) => view >= size ? size / 2 : Math.max(view / 2, Math.min(size - view / 2, pos));
+    this.cameras.main.setZoom(zoom).centerOn(center(me.x * TILE, w / zoom, mw), center(me.y * TILE, h / zoom, mh));
   }
 }
 const game = new Phaser.Game({
-  type: Phaser.AUTO, parent: "map", width: COLS * TILE, height: ROWS * TILE, scene: Kitchen,
-  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_HORIZONTALLY },
+  type: Phaser.AUTO, parent: "map", width: "100%", height: "100%", scene: Kitchen, backgroundColor: "#2e2620",
+  scale: { mode: Phaser.Scale.RESIZE },
   input: { keyboard: false },
 });
 
@@ -217,12 +238,28 @@ pad.addEventListener("pointermove", moveStick);
 pad.addEventListener("pointerup", releaseStick);
 pad.addEventListener("pointercancel", releaseStick);
 
-$("create").onclick = async () => {
+async function openShop(url: string, body?: object) {
   try {
-    const r = await fetch("/api/create", { method: "POST" });
+    const r = await fetch(url, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+    if (r.status === 404 || r.status === 400) { $("error").textContent = "その鍵のお店が見つかりません"; return; }
     if (!r.ok) throw new Error();
-    enter((await r.json() as { code: string }).code);
-  } catch { $("error").textContent = "ルームを作れませんでした"; }
+    const d = await r.json() as { code: string; key: string };
+    keep("local", "kp-shopkey", d.key); input("shopKey").value = d.key;
+    enter(d.code);
+  } catch { $("error").textContent = "接続できませんでした"; }
+}
+$("create").onclick = () => {
+  if (load("local", "kp-shopkey") && !confirm("この端末に保存した鍵は新しいお店の鍵に置き換わります。前の鍵をメモしましたか?")) return;
+  openShop("/api/create");
+};
+$("open").onclick = () => openShop("/api/open", { key: input("shopKey").value.replace(/[\s-]/g, "").toUpperCase() });
+for (const i of INGREDIENTS) $("buy-" + i).onclick = () => send({ t: "buy", item: i });
+$("view").onclick = () => { follow = !follow; $("view").textContent = follow ? "全体を見る" : "拡大する"; };
+$("copyKey").onclick = async () => {
+  const key = load("local", "kp-shopkey") || input("shopKey").value;
+  try { await navigator.clipboard.writeText(key); $("copyKey").textContent = "コピーしました"; }
+  catch { prompt("この鍵をメモしてください", key); }
+  setTimeout(() => ($("copyKey").textContent = "店の鍵をコピー"), 1500);
 };
 $("join").onclick = () => enter(input("joinCode").value.trim().toUpperCase());
 $("ready").onclick = () => send({ t: "ready", ready: !room?.players.find(p => p.id === myId)?.ready });
@@ -250,6 +287,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 input("name").value = load("local", "kp-name");
+input("shopKey").value = load("local", "kp-shopkey");
 const invited = new URLSearchParams(location.search).get("room");
 if (invited) {
   input("joinCode").value = invited.toUpperCase();

@@ -5,25 +5,37 @@ import clientJs from "./client.txt";
 export interface Env { ROOM: DurableObjectNamespace; }
 const ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const TIMEOUT = 6000;
+const random = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map(v => ABC[v % ABC.length]).join("");
+// 店の鍵そのものではなく、ハッシュで店(Durable Object)を決める
+async function shopName(key: string) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return "shop:" + [...new Uint8Array(h)].map(v => v.toString(16).padStart(2, "0")).join("");
+}
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    const room = (code: string) => env.ROOM.get(env.ROOM.idFromName(code));
+    const obj = (name: string) => env.ROOM.get(env.ROOM.idFromName(name));
 
-    if (url.pathname === "/api/create" && req.method === "POST") {
-      for (let i = 0; i < 5; i++) {
-        const code = [...crypto.getRandomValues(new Uint8Array(6))].map(n => ABC[n % ABC.length]).join("");
-        const res = await room(code).fetch(`https://room/init?code=${code}`);
-        if (res.ok) return Response.json({ code });
-      }
-      return new Response("busy", { status: 503 });
+    if ((url.pathname === "/api/create" || url.pathname === "/api/open") && req.method === "POST") {
+      const create = url.pathname === "/api/create";
+      const body: any = create ? {} : await req.json().catch(() => ({}));
+      const key: string = create ? random(20) : String(body.key ?? "");
+      if (!/^[A-Z2-9]{20}$/.test(key)) return new Response("bad key", { status: 400 });
+      const name = await shopName(key), code = random(6);
+      const res = await obj(name).fetch(`https://do/open?code=${code}&key=${key}&create=${create ? 1 : 0}`);
+      if (!res.ok) return new Response("not found", { status: 404 });
+      const open = (await res.json()) as { code: string };
+      await obj("code:" + open.code).fetch(`https://do/map?to=${name}`);
+      return Response.json({ code: open.code, key });
     }
     if (url.pathname === "/ws") {
       const code = url.searchParams.get("code") ?? "";
       if (!/^[A-Z2-9]{6}$/.test(code) || req.headers.get("Upgrade") !== "websocket")
         return new Response("bad request", { status: 400 });
-      return room(code).fetch(req);
+      const found = (await (await obj("code:" + code).fetch("https://do/lookup")).json()) as { to: string | null };
+      // 見つからないコードは、空のオブジェクトがエラーを返す
+      return obj(found.to ?? "code:" + code).fetch(req);
     }
     if (url.pathname === "/client.js")
       return new Response(clientJs, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
@@ -33,7 +45,7 @@ export default {
   },
 };
 
-// 1ルーム = 1つのDurable Object
+// 1店舗 = 1つのDurable Object(招待コードの対応表にも同じクラスを使う)
 export class Room {
   private core: RoomCore | null = null;
   private socks = new Map<WebSocket, { id: string; seen: number }>();
@@ -55,11 +67,24 @@ export class Room {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === "/init") {
-      if (this.core) return new Response("exists", { status: 409 });
-      this.core = RoomCore.create(url.searchParams.get("code")!);
-      this.save();
+    if (url.pathname === "/map") {
+      await this.ctx.storage.put("to", url.searchParams.get("to"));
       return new Response("ok");
+    }
+    if (url.pathname === "/lookup") return Response.json({ to: (await this.ctx.storage.get<string>("to")) ?? null });
+    if (url.pathname === "/open") {
+      const code = url.searchParams.get("code")!;
+      if (!this.core) {
+        if (url.searchParams.get("create") !== "1") return new Response("not found", { status: 404 });
+        this.core = RoomCore.create(code, url.searchParams.get("key")!);
+      } else if (!this.socks.size) {
+        const s = this.core.s;
+        // 営業中に全員が切れた直後は、戻ってこられるように2分待つ
+        const recent = s.phase === "playing" && s.players.some(p => Date.now() - p.lostAt < 120_000);
+        if (!recent) this.core.reopen(code);
+      }
+      this.save();
+      return Response.json({ code: this.core.s.code });
     }
     const pair = new WebSocketPair();
     const client = pair[0], ws = pair[1];
@@ -110,12 +135,13 @@ export class Room {
     if (!info) {
       if (m.t !== "join" || typeof m.token !== "string" || m.token.length < 10) return;
       if (!this.core) return this.reject(ws, "ルームが見つかりません");
+      if (m.code !== this.core.s.code) return this.reject(ws, "この招待コードは期限切れです");
       const r = this.core.join(m.token, String(m.alt ?? ""), String(m.name ?? ""), now);
       if ("error" in r) return this.reject(ws, r.error);
       // 同じ人の古い接続が残っていれば閉じる(切断扱いにはしない)
       for (const [old, i] of [...this.socks]) if (i.id === r.id) { this.socks.delete(old); old.close(4000); }
       this.socks.set(ws, { id: r.id, seen: now });
-      this.send(ws, { t: "welcome", id: r.id });
+      this.send(ws, { t: "welcome", id: r.id, key: this.core.s.key });
       this.timer ??= setInterval(() => this.loop(), 66);
       this.save(); this.broadcast();
       return;
@@ -135,6 +161,7 @@ export class Room {
     else if (m.t === "consent") core.consent(id, now);
     else if (m.t === "end") core.end();
     else if (m.t === "next") core.nextDay();
+    else if (m.t === "buy" && typeof m.item === "string") core.buy(m.item);
     else if (m.t === "short") core.setShort(!!m.on);
     else if (m.t === "act" && typeof m.station === "string") core.act(id, m.station, now);
     else if (m.t === "leave") { core.leave(id); this.socks.delete(ws); ws.close(1000); }
