@@ -76,13 +76,26 @@ function render() {
   if (!room) return;
   const mine = room.players.find(p => p.id === myId);
   $("code").textContent = room.code;
-  $("status").textContent = room.phase === "lobby" ? "営業準備(2人以上の全員が準備完了で開始)" : `提供 ${room.kitchen.served}品 / 注文:${room.kitchen.ordering ? "バーガー" : "(次の客を待っています)"}`;
+  const k = room.kitchen, clock = `${Math.floor(k.remain / 60)}:${String(k.remain % 60).padStart(2, "0")}`;
+  $("status").textContent =
+    room.phase === "lobby" ? `${room.day}日目 準備中` :
+    room.phase === "result" ? `${room.day}日目 集計` :
+    `${k.remain ? (k.lastOrder ? "受付終了 " : "残り ") + clock : "閉店作業"} 売上¥${k.sum.sales} 提供${k.sum.served}`;
+  $("lobbyInfo").hidden = room.phase !== "lobby";
+  $("length").textContent = room.short ? "営業時間: お試し3分" : "営業時間: 10分";
+  $("result").hidden = room.phase !== "result";
+  if (room.phase === "result") {
+    const s = k.sum;
+    $("resultText").textContent = [`${room.day}日目の結果`, `売上 ¥${s.sales}`, `提供 ${s.served}品 / 帰った客 ${s.lost}組`,
+      `満足 ${s.happy} ・ ふつう ${s.normal} ・ 不満 ${s.unhappy}`].join("\n");
+  }
   $("members").textContent = room.players.map(p =>
     `${p.name}${p.id === myId ? "(自分)" : ""}:${!p.connected ? "切断" : room!.phase === "playing" ? "接続中" : p.ready ? "準備OK" : "準備中"}`).join(" / ");
-  $("ready").hidden = $("leave").hidden = room.phase !== "lobby";
+  $("ready").hidden = $("leave").hidden = $("length").hidden = $("copy").hidden = room.phase !== "lobby";
   $("ready").textContent = mine?.ready ? "準備をやめる" : "準備完了";
   $("end").hidden = room.phase !== "playing";
-  $("act").hidden = $("help").hidden = room.phase !== "playing";
+  $("act").hidden = $("stick").hidden = room.phase === "result";
+  if (room.phase !== "playing") $("act").hidden = true;
   $("pause").hidden = !room.paused;
   if (room.paused) {
     const lost = room.players.filter(p => !p.connected).map(p => p.name).join("、");
@@ -108,7 +121,7 @@ class Kitchen extends Phaser.Scene {
       g.fillStyle(s.kind === "table" ? 0xb5654a : s.kind === "stove" ? 0x555555 : 0x8a6a4a)
         .fillRect(s.x * TILE + 1, s.y * TILE + 1, TILE - 2, TILE - 2);
       this.labels.set(s.id, this.add.text((s.x + 0.5) * TILE, (s.y + 0.5) * TILE, s.name,
-        { fontSize: "15px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5));
+        { fontSize: "20px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5));
     }
     this.mark = this.add.rectangle(0, 0, TILE, TILE).setStrokeStyle(5, 0xffd400).setVisible(false);
   }
@@ -134,13 +147,17 @@ class Kitchen extends Phaser.Scene {
     this.mark.setVisible(!!target);
     if (target) this.mark.setPosition((target.x + 0.5) * TILE, (target.y + 0.5) * TILE);
     for (const s of STATIONS) {
-      const v = room.kitchen.slots[s.id];
+      const v = room.kitchen.slots[s.id] ?? { item: null, parts: [], cuts: 0, sec: 0 };
       let text = s.name;
       if (v.item) text += "\n" + ITEM_NAME[v.item];
       if (s.id === "board" && v.item === "lettuce") text += ` ${v.cuts}/4`;
       if (s.id === "stove" && v.item === "raw") text += ` ${v.sec}秒`;
       if (v.parts.length) text += "\n" + v.parts.map(i => ITEM_NAME[i][0]).join("+");
-      if (s.kind === "table" && room.phase === "playing" && room.kitchen.ordering) text += "\n注文中!";
+      const t = room.kitchen.tables[s.id];
+      if (t && room.phase === "playing") {
+        const words = { empty: "", order: `注文!${t.sec}`, wait: `バーガー${t.sec}`, eat: "食事中", pay: "会計!", dirty: "片付け" };
+        if (t.state !== "empty") text += "\n" + words[t.state];
+      }
       const label = this.labels.get(s.id)!;
       if (label.text !== text) label.setText(text);
     }
@@ -150,7 +167,7 @@ class Kitchen extends Phaser.Scene {
       let c = this.chars.get(p.id);
       if (!c) {
         const body = this.add.rectangle(0, 0, TILE * 0.64, TILE * 0.64, COLORS[Number(p.id[1])]);
-        const label = this.add.text(0, -TILE * 0.5, "", { fontSize: "18px", color: "#222", stroke: "#fff", strokeThickness: 4 }).setOrigin(0.5);
+        const label = this.add.text(0, -TILE * 0.5, "", { fontSize: "22px", color: "#222", stroke: "#fff", strokeThickness: 4 }).setOrigin(0.5);
         c = this.add.container(p.x * TILE, p.y * TILE, [body, label]);
         this.chars.set(p.id, c);
       }
@@ -162,11 +179,14 @@ class Kitchen extends Phaser.Scene {
     }
   }
 }
-new Phaser.Game({
+const game = new Phaser.Game({
   type: Phaser.AUTO, parent: "map", width: COLS * TILE, height: ROWS * TILE, scene: Kitchen,
-  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_HORIZONTALLY },
   input: { keyboard: false },
 });
+
+// 画面の大きさや向きが変わったら、マップを合わせ直す
+new ResizeObserver(() => game.scale.refresh()).observe($("map"));
 
 // ---- 操作 ----
 addEventListener("keydown", e => { if (!(e.target instanceof HTMLInputElement)) keys.add(e.key.toLowerCase()); });
@@ -207,7 +227,9 @@ $("create").onclick = async () => {
 $("join").onclick = () => enter(input("joinCode").value.trim().toUpperCase());
 $("ready").onclick = () => send({ t: "ready", ready: !room?.players.find(p => p.id === myId)?.ready });
 $("consent").onclick = () => send({ t: "consent" });
-$("end").onclick = () => send({ t: "end" });
+$("end").onclick = () => { if (confirm("営業を打ち切りますか?")) send({ t: "end" }); };
+$("next").onclick = () => send({ t: "next" });
+$("length").onclick = () => send({ t: "short", on: !room?.short });
 $("leave").onclick = () => { send({ t: "leave" }); backToTitle(""); };
 $("copy").onclick = async () => {
   const url = `${location.origin}/?room=${code}`;

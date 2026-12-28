@@ -1,6 +1,6 @@
 // ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
 import { SPEED, blocked, type Item, type RoomView } from "./shared";
-import { act, kitchenView, newKitchen, type Kitchen } from "./kitchen";
+import { act, finish, kitchenView, newKitchen, update, type Kitchen } from "./kitchen";
 
 export const CONTINUE_AFTER = 30_000;  // 仕様: 切断30秒後に「続行」
 export const LOBBY_DROP = 60_000;      // 仮値: 準備中に切断した人を外すまで
@@ -12,13 +12,17 @@ export interface Player {
   lostAt: number; movedAt: number; budget: number; hold: Item | null;
 }
 export interface State {
-  code: string; phase: "lobby" | "playing";
+  code: string; phase: "lobby" | "playing" | "result"; day: number; short: boolean;
   players: Player[]; pausedAt: number | null; consents: string[]; kitchen: Kitchen;
 }
 
 export class RoomCore {
-  constructor(public s: State) { s.kitchen ??= newKitchen(); }
-  static create(code: string) { return new RoomCore({ code, phase: "lobby", players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
+  constructor(public s: State) {
+    // 前の版で作ったルームの形を補う
+    if (!s.kitchen?.tables) { s.kitchen = newKitchen(); if (s.phase === "playing") s.phase = "lobby"; }
+    s.day ??= 1; s.short ??= false;
+  }
+  static create(code: string) { return new RoomCore({ code, phase: "lobby", day: 1, short: false, players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
   private get(id: string) { return this.s.players.find(p => p.id === id); }
   get paused() { return this.s.pausedAt !== null; }
 
@@ -64,7 +68,7 @@ export class RoomCore {
     const all = this.s.players;
     if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
       this.s.phase = "playing";
-      this.s.kitchen = newKitchen(); this.s.kitchen.last = now;
+      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 600_000, all.length); this.s.kitchen.last = now;
       for (const q of all) q.hold = null;
       this.refresh(now);
     }
@@ -85,16 +89,31 @@ export class RoomCore {
     }
   }
 
-  end() {  // テスト営業の終了。戻っていない人は参加者から外す
+  end() {  // 営業の打ち切り(確認用)
     if (this.s.phase !== "playing" || this.paused) return;
-    this.s.phase = "lobby";
+    finish(this.s.kitchen); this.close();
+  }
+
+  private close() {  // 集計へ。戻っていない人は参加者から外す
+    this.s.phase = "result";
     this.s.players = this.s.players.filter(p => p.connected);
     for (const p of this.s.players) { p.ready = false; p.excluded = false; p.hold = null; }
-    this.s.kitchen = newKitchen();
+    this.refresh(0);
+  }
+
+  nextDay() {
+    if (this.s.phase !== "result") return;
+    this.s.phase = "lobby"; this.s.day++; this.s.kitchen = newKitchen();
+  }
+
+  setShort(on: boolean) {
+    if (this.s.phase !== "lobby") return;
+    this.s.short = on;
+    for (const p of this.s.players) p.ready = false;
   }
 
   leave(id: string) {
-    if (this.s.phase === "lobby") this.s.players = this.s.players.filter(p => p.id !== id);
+    if (this.s.phase !== "playing") this.s.players = this.s.players.filter(p => p.id !== id);
   }
 
   // 移動をサーバー側で確認する。速すぎる移動と壁抜けは拒否
@@ -120,16 +139,20 @@ export class RoomCore {
     act(this.s.kitchen, p, station);
   }
 
-  // 料理中かどうか(画面の秒数を更新するため)
-  get cooking() { return this.s.phase === "playing" && !this.paused && this.s.kitchen.slots.stove.item !== null; }
+  // 営業中は画面の秒数を更新する
+  get running() { return this.s.phase === "playing"; }
 
   tick(now: number): boolean {
-    if (this.s.phase !== "lobby") {
+    if (this.s.phase === "playing") {
       // 一時停止中は調理の時計を進めない
       const k = this.s.kitchen;
       if (!this.paused) k.clock += Math.min(500, Math.max(0, now - k.last));
       k.last = now;
-      return false;
+      if (this.paused) return false;
+      update(k);
+      if (!k.over) return false;
+      this.close();
+      return true;
     }
     const before = this.s.players.length;
     this.s.players = this.s.players.filter(p => p.connected || now - p.lostAt < LOBBY_DROP);
@@ -138,7 +161,7 @@ export class RoomCore {
 
   view(now: number): RoomView {
     return {
-      code: this.s.code, phase: this.s.phase, paused: this.paused,
+      code: this.s.code, phase: this.s.phase, paused: this.paused, day: this.s.day, short: this.s.short,
       continueIn: this.paused ? Math.max(0, Math.ceil((this.s.pausedAt! + CONTINUE_AFTER - now) / 1000)) : null,
       canContinue: this.canContinue(now), consents: this.s.consents,
       players: this.s.players.map(({ id, name, x, y, ready, connected, hold }) => ({ id, name, x, y, ready, connected, hold })),

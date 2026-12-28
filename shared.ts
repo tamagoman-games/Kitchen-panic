@@ -15,7 +15,8 @@ export const STATIONS: Station[] = [
   st("bun", "bun", "パン箱", 3, 0), st("lettuce", "lettuce", "野菜箱", 5, 0), st("patty", "patty", "肉箱", 7, 0),
   st("board", "board", "まな板", 9, 0), st("stove", "stove", "コンロ", 11, 0),
   st("c1", "counter", "台", 4, 4), st("c2", "counter", "台", 5, 4), st("c3", "counter", "台", 6, 4),
-  st("plate", "plate", "盛付台", 8, 4), st("trash", "trash", "ゴミ箱", 0, 8), st("table", "table", "客席", 11, 6),
+  st("plate", "plate", "盛付台", 8, 4), st("trash", "trash", "ゴミ箱", 0, 8),
+  st("t1", "table", "客席1", 12, 2), st("t2", "table", "客席2", 12, 5), st("t3", "table", "客席3", 10, 7),
 ];
 
 export function distance(x: number, y: number, s: Station): number {
@@ -29,11 +30,17 @@ export function blocked(x: number, y: number): boolean {
 }
 
 export interface SlotView { item: Item | null; parts: Item[]; cuts: number; sec: number; }
-export interface KitchenView { served: number; ordering: boolean; slots: Record<string, SlotView>; }
+export type TableState = "empty" | "order" | "wait" | "eat" | "pay" | "dirty";
+export interface Summary { sales: number; served: number; lost: number; happy: number; normal: number; unhappy: number; }
+export interface KitchenView {
+  remain: number; lastOrder: boolean; sum: Summary;
+  slots: Record<string, SlotView>; tables: Record<string, { state: TableState; sec: number }>;
+}
 
 export interface PlayerView { id: string; name: string; x: number; y: number; ready: boolean; connected: boolean; hold: Item | null; }
 export interface RoomView {
-  code: string; phase: "lobby" | "playing"; paused: boolean;
+  code: string; phase: "lobby" | "playing" | "result"; paused: boolean;
+  day: number; short: boolean;
   continueIn: number | null;   // 「続行」が押せるまでの秒数
   canContinue: boolean; consents: string[];
   players: PlayerView[];

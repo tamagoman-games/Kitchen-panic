@@ -2,6 +2,8 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>KITCHEN PANIC</title>
 <style>
@@ -9,24 +11,28 @@
   input { -webkit-user-select: text; user-select: text; }
   [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; font-family: sans-serif; background: #2e2620; color: #fff; }
-  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  body:has(#game[hidden]) { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   button, input { font-size: 16px; padding: 8px 14px; border-radius: 8px; border: 0; }
   button { background: #ffb347; color: #222; min-height: 40px; }
   #title { max-width: 340px; margin: auto; padding: 12px; display: grid; gap: 8px; text-align: center; }
   h1 { margin: 4px; font-size: 24px; }
-  #game { height: 100%; display: flex; flex-direction: column; }
-  .bar { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap; padding: 4px; font-size: 13px; }
-  #map { flex: 1; min-height: 0; }
-  #stick { position: fixed; left: calc(16px + env(safe-area-inset-left)); bottom: calc(60px + env(safe-area-inset-bottom));
-           width: 110px; height: 110px; border-radius: 50%; background: #0004; border: 2px solid #fff8; touch-action: none; }
-  #knob { position: absolute; left: 33px; top: 33px; width: 40px; height: 40px; border-radius: 50%; background: #fffc; pointer-events: none; }
+  #game { position: fixed; inset: 0; display: flex; flex-direction: column; touch-action: none;
+          padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .bar { display: flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap; padding: 2px; font-size: 12px; }
+  .bar button { min-height: 30px; padding: 2px 10px; font-size: 13px; }
+  #map { flex: 1; min-height: 0; overflow: hidden; }
+  #stick { position: fixed; left: calc(6px + env(safe-area-inset-left)); bottom: calc(10px + env(safe-area-inset-bottom));
+           width: 104px; height: 104px; border-radius: 50%; background: #0004; border: 2px solid #fff8; touch-action: none; }
+  #knob { position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; border-radius: 50%; background: #fffc; pointer-events: none; }
   @media (hover: hover) and (pointer: fine) { #stick { display: none; } }
-  #act { position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(60px + env(safe-area-inset-bottom));
-         width: 96px; height: 96px; border-radius: 50%; font-size: 20px; touch-action: none; z-index: 1; }
-  #help { font-size: 11px; }
-  #pause { z-index: 2; position: fixed; inset: 0; background: #000b; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; }
+  #act { position: fixed; right: calc(6px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom));
+         width: 96px; height: 96px; border-radius: 50%; font-size: 20px; touch-action: none; z-index: 1; opacity: .9; }
+  @media (orientation: portrait) { #stick { left: 24px; bottom: 60px; width: 130px; height: 130px; } #knob { left: 43px; top: 43px; }
+    #act { right: 24px; bottom: 60px; width: 130px; height: 130px; font-size: 24px; } }
+  #pause, #result { position: fixed; inset: 0; z-index: 2; background: #000c; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; }
+  #resultText { white-space: pre-line; text-align: center; font-size: 18px; line-height: 1.8; }
   #rotate { display: none; }
-  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: inline; } }
+  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: block; text-align: center; color: #ffd27f; } }
 </style>
 </head>
 <body>
@@ -39,13 +45,15 @@
     <div id="error" role="alert"></div>
   </div>
   <div id="game" hidden>
-    <div class="bar">コード <b id="code"></b><button id="copy">招待URLをコピー</button><span id="status"></span><span id="rotate">(横向き推奨)</span></div>
-    <div class="bar" id="members"></div>
-    <div class="bar" id="help" hidden>パン+切ったレタス+焼いたパティを盛付台へ → バーガーを客席へ(PCはE・Space)</div>
+    <div class="bar"><b id="status"></b><span>コード <b id="code"></b></span><button id="copy">招待URLをコピー</button>
+      <button id="ready">準備完了</button><button id="length"></button><button id="leave">退室</button><button id="end" hidden>打ち切り</button></div>
+    <div id="lobbyInfo"><div class="bar" id="members"></div>
+      <div class="bar">注文を取る → パン+切レタス+焼パティを盛付台へ → 客席へ → 会計 → 片付け</div>
+      <div class="bar" id="rotate">スマホを横向きにすると大きくなります</div></div>
     <div id="map"></div>
-    <div class="bar"><button id="ready">準備完了</button><button id="leave">退室</button><button id="end" hidden>テスト営業を終了</button></div>
     <button id="act" hidden>操作</button>
     <div id="stick"><div id="knob"></div></div>
+    <div id="result" hidden><div id="resultText"></div><button id="next">次の日へ</button></div>
     <div id="pause" hidden><div id="pauseText"></div><button id="consent">残りのメンバーで続行</button></div>
   </div>
   <script src="/client.js"></script>

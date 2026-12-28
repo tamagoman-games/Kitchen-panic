@@ -96,7 +96,7 @@ export class Room {
     const now = Date.now();
     for (const [ws, i] of [...this.socks]) if (now - i.seen > TIMEOUT) this.drop(ws);
     if (this.core?.tick(now)) { this.dirty = true; this.save(); }
-    if (this.dirty || now - this.lastSent >= (this.core?.cooking ? 250 : 1000)) this.broadcast();
+    if (this.dirty || now - this.lastSent >= (this.core?.running ? 250 : 1000)) this.broadcast();
   }
 
   private onMessage(ws: WebSocket, raw: string) {
@@ -134,6 +134,8 @@ export class Room {
     if (m.t === "ready") core.setReady(id, !!m.ready, now);
     else if (m.t === "consent") core.consent(id, now);
     else if (m.t === "end") core.end();
+    else if (m.t === "next") core.nextDay();
+    else if (m.t === "short") core.setShort(!!m.on);
     else if (m.t === "act" && typeof m.station === "string") core.act(id, m.station, now);
     else if (m.t === "leave") { core.leave(id); this.socks.delete(ws); ws.close(1000); }
     else return;
