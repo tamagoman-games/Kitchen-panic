@@ -73,11 +73,16 @@ export class RoomCore {
     const p = this.get(id);
     if (!p || this.s.phase !== "lobby") return;
     p.ready = ready;
+    this.maybeStart(now);
+  }
+
+  private maybeStart(now: number) {
+    if (this.s.phase !== "lobby") return;
     const all = this.s.players;
     if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
       this.s.phase = "playing";
       this.addBoxes();
-      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 600_000, all.length, this.s.shop.layout, this.s.shop.rank);
+      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 300_000, all.length, this.s.shop.layout, this.s.shop.rank);
       this.s.vote = null; this.s.kitchen.last = now;
       this.s.backup = structuredClone(this.s.shop);  // 中断時に戻す用
       for (const q of all) q.hold = null;
@@ -171,7 +176,8 @@ export class RoomCore {
   buyEquipment(id: string, kind: string) {
     const shop = this.s.shop, eq = Object.hasOwn(EQUIPMENT, kind) ? EQUIPMENT[kind as Kind] : undefined;
     if (!this.editable(id) || !eq || shop.money < eq.price) return;
-    const n = shop.nextId, name = kind === "table" ? `客席${n}` : eq.name;
+    const n = shop.nextId, name = kind === "table"
+      ? `客席${1 + Math.max(0, ...shop.layout.filter(s => s.kind === "table").map(s => Number(s.name.slice(2)) || 0))}` : eq.name;
     // 広げた区画(右側)の空きから先に置く
     for (let x = mapCols(shop) - 1; x >= 0; x--) for (let y = 1; y < 9; y += 1) {
       const s: Station = { id: `e${n}`, kind: kind as Kind, name, x, y };
@@ -222,6 +228,7 @@ export class RoomCore {
 
   leave(id: string) {
     if (this.s.phase !== "playing") this.s.players = this.s.players.filter(p => p.id !== id);
+    this.maybeStart(Date.now());
   }
 
   // 移動をサーバー側で確認する。速すぎる移動と壁抜けは拒否
@@ -264,7 +271,9 @@ export class RoomCore {
     }
     const before = this.s.players.length;
     this.s.players = this.s.players.filter(p => p.connected || now - p.lostAt < LOBBY_DROP);
-    return before !== this.s.players.length;
+    if (before === this.s.players.length) return false;
+    this.maybeStart(now);
+    return true;
   }
 
   view(now: number): RoomView {

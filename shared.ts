@@ -78,9 +78,9 @@ export const INGREDIENT_RANK: Record<Ingredient, number> = { bun: 1, lettuce: 1,
 // ランク(名前と条件はすべて仮)。下がらない
 export const RANKS = [
   { name: "小さな食堂", total: 0, rep: 0, zones: 0, unlock: "" },
-  { name: "町の食堂", total: 1500, rep: 55, zones: 0, unlock: "サラダ・家族連れ" },
-  { name: "人気レストラン", total: 6000, rep: 65, zones: 0, unlock: "チーズバーガー・グルメ客" },
-  { name: "名店", total: 15000, rep: 75, zones: 1, unlock: "来店がさらに増える" },
+  { name: "町の食堂", total: 800, rep: 55, zones: 0, unlock: "サラダ・家族連れ" },
+  { name: "人気レストラン", total: 3000, rep: 65, zones: 0, unlock: "チーズバーガー・グルメ客" },
+  { name: "名店", total: 7500, rep: 75, zones: 1, unlock: "来店がさらに増える" },
 ];
 // 客層: patience は待てる時間の倍率、pay は支払いの倍率、dishes は注文数
 export type Guest = "student" | "worker" | "family" | "gourmet";

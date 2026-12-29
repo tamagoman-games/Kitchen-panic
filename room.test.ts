@@ -86,7 +86,7 @@ const R = RoomCore.create("RRRRRR"); R.join("a", "", "a", 0); R.join("b", "", "b
 const run = () => { R.setReady("p0", true, n); R.setReady("p1", true, n); };
 const use = (id: string) => { const s = R.s.shop.layout.find(q => q.id === id)!, q = R.s.players[0];
   [q.x, q.y] = s.y === 0 ? [s.x + 0.5, 1.4] : [s.x + 0.5, s.y - 0.4]; R.act("p0", id, n); };
-R.s.shop.total = 2000; R.s.shop.rep = 60; run(); R.end();
+R.s.shop.total = 900; R.s.shop.rep = 60; run(); R.end();
 ok(R.s.shop.rank === 2 && R.s.kitchen.sum.rankUp, "ランクアップ");
 ok(R.s.shop.layout.some(s => s.kind === "tomato") && R.s.shop.stock.tomato === 5, "トマト箱が自動で置かれる");
 R.nextDay(); run();
@@ -100,3 +100,10 @@ t1.guest = "family"; t1.dishes = ["salad", "soup"]; use("t1"); ok(t1.state === "
 use("soup"); use("soup"); use("soup"); use("t1"); ok((t1.state as string) === "eat" && t1.bill === 320, "家族連れの会計額");
 const old6: any = structuredClone(RoomCore.create("OOOOOO").s); delete old6.shop.rank; delete old6.kitchen.sum.rep;
 ok(new RoomCore(old6).s.shop.rank === 1, "前の版の保存を読める");
+// ---- 5分営業と修正 ----
+const F = RoomCore.create("FFFFFF"); for (const t of ["a","b","c"]) F.join(t, "", t, 0);
+F.setReady("p0", true, 0); F.setReady("p1", true, 0); F.disconnect("p2", 0); F.tick(61_000);
+ok(F.s.phase === "playing", "未準備の人が外れたら開始する");
+ok(F.s.kitchen.length === 300_000, "営業は5分");
+F.end(); F.nextDay(); F.s.shop.money = 5000; F.buyEquipment("p0", "table");
+ok(F.s.shop.layout.some(s => s.name === "客席4"), "客席は通し番号");

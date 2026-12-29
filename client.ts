@@ -59,6 +59,7 @@ function connect() {
 const send = (m: object) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
 
 function backToTitle(message: string) {
+  editing = false; selected = "";
   code = ""; room = null; const old = ws; ws = null; old?.close();
   history.replaceState(null, "", "/");
   $("title").hidden = false; $("game").hidden = true; $("error").textContent = message;
@@ -107,14 +108,14 @@ function render() {
   $("orders").textContent = Object.entries(k.tables).filter(([, t]) => t.state !== "empty" && t.state !== "eat").map(([id, t]) =>
     `${room!.shop.layout.find(s => s.id === id)?.name ?? "客席"}:${t.state === "order" ? `${GUESTS[t.guest].name}の注文!` : t.state === "wait" ? `${t.dishes.map(d => ITEM_NAME[d]).join("と")}${t.sec}秒` : t.state === "pay" ? "会計" : "片付け"}`).join("  ") || "お客さん待ち";
   $("orders").textContent += `  |  在庫 パン${shop.stock.bun} レタス${shop.stock.lettuce} 肉${shop.stock.patty}` + (shop.rank >= 2 ? ` トマト${shop.stock.tomato}` : "") + (shop.rank >= 3 ? ` チーズ${shop.stock.cheese}` : "");
-  $("length").textContent = room.short ? "営業時間: お試し3分" : "営業時間: 10分";
+  $("length").textContent = room.short ? "営業時間: お試し3分" : "営業時間: 5分";
   $("result").hidden = room.phase !== "result";
   if (room.phase === "result") {
     const s = k.sum;
     $("resultText").textContent = [`${room.day}日目の結果`, `売上 ¥${s.sales}`, `提供 ${s.served}品(上出来 ${s.perfect}) / 帰った客 ${s.lost}組 / 注文ミス ${s.mistakes}`,
       `評判 ${shop.rep}(${s.rep >= 0 ? "+" : ""}${s.rep})`, ...(s.rankUp ? [`★ランクアップ! ${RANKS[shop.rank - 1].name}(解放: ${RANKS[shop.rank - 1].unlock})`] : []),
       `満足 ${s.happy} ・ ふつう ${s.normal} ・ 不満 ${s.unhappy}`,
-      `仕入れ代 ¥${shop.spent} / 利益 ¥${s.sales - shop.spent}`, `所持金 ¥${shop.money}(保存済み)`].join("\n");
+      `支出(仕入れ・設備) ¥${shop.spent} / 利益 ¥${s.sales - shop.spent}`, `所持金 ¥${shop.money}(保存済み)`].join("\n");
   }
   $("members").textContent = room.players.map(p =>
     `${p.name}${p.id === myId ? "(自分)" : ""}:${!p.connected ? "切断" : room!.phase === "playing" ? "接続中" : p.ready ? "準備OK" : "準備中"}`).join(" / ");
@@ -122,6 +123,8 @@ function render() {
   $("ready").hidden = $("leave").hidden = $("length").hidden = $("copy").hidden = $("copyKey").hidden = room.phase !== "lobby";
   if (editing) for (const id of ["ready", "leave", "length", "copy", "copyKey", "view"]) $(id).hidden = true;
   else $("view").hidden = false;
+  if ($("stick").hidden) { pointer = null; stick.x = stick.y = 0; $("knob").style.transform = ""; }
+  if (room.phase === "lobby" && room.players.length < 2) $("members").textContent += "(開始は2人以上)";
   $("ready").textContent = mine?.ready ? "準備をやめる" : "準備完了";
   $("end").hidden = room.phase !== "playing";
   $("act").hidden = $("stick").hidden = room.phase === "result" || editing;
@@ -218,6 +221,9 @@ class Kitchen extends Phaser.Scene {
     target = room.phase === "playing" && !room.paused
       ? shop.layout.filter(s => reaches(me.x, me.y, s)).sort((a, b) => distance(me.x, me.y, a) - distance(me.x, me.y, b))[0] ?? null
       : null;
+    // 配置換えで自分の表示位置が設備に重なったら、サーバーの位置に戻す
+    const own = room.players.find(p => p.id === myId);
+    if (own && blocked(me.x, me.y, shop)) me = { x: own.x, y: own.y };
     const lit = editing ? shop.layout.find(s => s.id === selected) : target;
     this.mark.setVisible(!!lit);
     if (lit) this.mark.setPosition((lit.x + 0.5) * TILE, (lit.y + 0.5) * TILE);
@@ -337,7 +343,14 @@ $("copyKey").onclick = async () => {
 $("join").onclick = () => enter(input("joinCode").value.trim().toUpperCase());
 $("ready").onclick = () => send({ t: "ready", ready: !room?.players.find(p => p.id === myId)?.ready });
 $("consent").onclick = () => send({ t: "consent" });
-$("end").onclick = () => { if (confirm("営業を打ち切りますか?")) send({ t: "end" }); };
+// 確認ダイアログは通信が止まり切断扱いになるので、2回押しにする
+let endArmed = false;
+$("end").onclick = () => {
+  if (endArmed) send({ t: "end" });
+  endArmed = !endArmed;
+  $("end").textContent = endArmed ? "もう一度で打ち切り" : "打ち切り";
+  if (endArmed) setTimeout(() => { endArmed = false; $("end").textContent = "打ち切り"; }, 3000);
+};
 $("next").onclick = () => send({ t: "next" });
 $("length").onclick = () => send({ t: "short", on: !room?.short });
 $("leave").onclick = () => { send({ t: "leave" }); backToTitle(""); };
