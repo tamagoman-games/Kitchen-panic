@@ -1,5 +1,5 @@
 import * as Phaser from "phaser";
-import { ROWS, TILE, SPEED, EQUIPMENT, ZONE_PRICE, mapCols, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, type RoomView, type Station, type Kind } from "./shared";
+import { RANKS, GUESTS, INGREDIENT_RANK, ROWS, TILE, SPEED, EQUIPMENT, ZONE_PRICE, mapCols, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, type RoomView, type Station, type Kind } from "./shared";
 
 const $ = (id: string) => document.getElementById(id)!;
 const input = (id: string) => $(id) as HTMLInputElement;
@@ -91,21 +91,28 @@ function render() {
   $("editBar").hidden = !editing;
   const shop = room.shop;
   $("money").textContent = `所持金 ¥${shop.money}`;
+  const next = RANKS[shop.rank];
+  $("rank").textContent = `ランク${shop.rank} ${RANKS[shop.rank - 1].name} / 評判${shop.rep}` + (next
+    ? ` / 次: 累計売上 ${shop.total}/${next.total}・評判${next.rep}${next.zones ? "・区画1つ解放" : ""}` : "(最高ランク)");
+  $("recipe").textContent = "注文を取る→料理を運ぶ→会計→片付け | バーガー: パン+切レタス+焼パティを盛付台" +
+    (shop.rank >= 2 ? " | サラダ: 切レタス+切トマト" : "") + (shop.rank >= 3 ? " | チーズバーガー: 完成したバーガーにチーズ" : "") + " | スープ: 鍋を3回";
   for (const i of INGREDIENTS) {
     const b = $("buy-" + i) as HTMLButtonElement;
     b.textContent = `${INGREDIENT_NAME[i]} ${shop.stock[i]} → +${LOT}(¥${COST[i] * LOT})`;
     b.disabled = shop.money < COST[i] * LOT;
+    b.hidden = shop.rank < INGREDIENT_RANK[i];
   }
   // 画面外の客席もわかるように一覧で出す
   $("orders").hidden = room.phase !== "playing";
   $("orders").textContent = Object.entries(k.tables).filter(([, t]) => t.state !== "empty" && t.state !== "eat").map(([id, t]) =>
-    `${room!.shop.layout.find(s => s.id === id)?.name ?? "客席"}:${t.state === "order" ? "注文!" : t.state === "wait" ? `${ITEM_NAME[t.dish]}${t.sec}秒` : t.state === "pay" ? "会計" : "片付け"}`).join("  ") || "お客さん待ち";
-  $("orders").textContent += `  |  在庫 パン${shop.stock.bun} レタス${shop.stock.lettuce} 肉${shop.stock.patty}`;
+    `${room!.shop.layout.find(s => s.id === id)?.name ?? "客席"}:${t.state === "order" ? `${GUESTS[t.guest].name}の注文!` : t.state === "wait" ? `${t.dishes.map(d => ITEM_NAME[d]).join("と")}${t.sec}秒` : t.state === "pay" ? "会計" : "片付け"}`).join("  ") || "お客さん待ち";
+  $("orders").textContent += `  |  在庫 パン${shop.stock.bun} レタス${shop.stock.lettuce} 肉${shop.stock.patty}` + (shop.rank >= 2 ? ` トマト${shop.stock.tomato}` : "") + (shop.rank >= 3 ? ` チーズ${shop.stock.cheese}` : "");
   $("length").textContent = room.short ? "営業時間: お試し3分" : "営業時間: 10分";
   $("result").hidden = room.phase !== "result";
   if (room.phase === "result") {
     const s = k.sum;
-    $("resultText").textContent = [`${room.day}日目の結果`, `売上 ¥${s.sales}`, `提供 ${s.served}品 / 帰った客 ${s.lost}組`,
+    $("resultText").textContent = [`${room.day}日目の結果`, `売上 ¥${s.sales}`, `提供 ${s.served}品(上出来 ${s.perfect}) / 帰った客 ${s.lost}組 / 注文ミス ${s.mistakes}`,
+      `評判 ${shop.rep}(${s.rep >= 0 ? "+" : ""}${s.rep})`, ...(s.rankUp ? [`★ランクアップ! ${RANKS[shop.rank - 1].name}(解放: ${RANKS[shop.rank - 1].unlock})`] : []),
       `満足 ${s.happy} ・ ふつう ${s.normal} ・ 不満 ${s.unhappy}`,
       `仕入れ代 ¥${shop.spent} / 利益 ¥${s.sales - shop.spent}`, `所持金 ¥${shop.money}(保存済み)`].join("\n");
   }
@@ -218,13 +225,13 @@ class Kitchen extends Phaser.Scene {
       const v = room.kitchen.slots[s.id] ?? { item: null, parts: [], cuts: 0, sec: 0 };
       let text = s.name;
       if (v.item) text += "\n" + ITEM_NAME[v.item];
-      if (s.kind === "board" && v.item === "lettuce") text += ` ${v.cuts}/4`;
+      if (s.kind === "board" && (v.item === "lettuce" || v.item === "tomato")) text += ` ${v.cuts}/4`;
       if (s.kind === "soup" && v.cuts) text += `\n${v.cuts}/3`;
       if (s.kind === "stove" && v.item === "raw") text += ` ${v.sec}秒`;
       if (v.parts.length) text += "\n" + v.parts.map(i => ITEM_NAME[i][0]).join("+");
       const t = room.kitchen.tables[s.id];
       if (t && room.phase === "playing") {
-        const words = { empty: "", order: `注文!${t.sec}`, wait: `${ITEM_NAME[t.dish]}${t.sec}`, eat: "食事中", pay: "会計!", dirty: "片付け" };
+        const words = { empty: "", order: `${GUESTS[t.guest].name}\n注文!${t.sec}`, wait: `${t.dishes.map(d => ITEM_NAME[d].replace("チーズバーガー", "チーズB")).join("\n")}\n${t.sec}`, eat: "食事中", pay: "会計!", dirty: "片付け" };
         if (t.state !== "empty") text += "\n" + words[t.state];
       }
       const label = this.labels.get(s.id)!;

@@ -1,5 +1,5 @@
 // ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
-import { SPEED, EQUIPMENT, ZONE_PRICE, mapCols, layoutOk, COST, LOT, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type Kind, type Station, type RoomView, type Shop } from "./shared";
+import { SPEED, RANKS, INGREDIENT_RANK, EQUIPMENT, ZONE_PRICE, mapCols, layoutOk, COST, LOT, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type Kind, type Station, type RoomView, type Shop } from "./shared";
 import { act, finish, kitchenView, newKitchen, update, type Kitchen } from "./kitchen";
 
 export const CONTINUE_AFTER = 30_000;  // 仕様: 切断30秒後に「続行」
@@ -9,7 +9,7 @@ const SPAWN: [number, number][] = [[1.5,1.5],[2.5,1.5],[1.5,2.5],[2.5,2.5]];
 export interface Player {
   id: string; token: string; name: string; x: number; y: number;
   ready: boolean; connected: boolean; excluded: boolean;
-  lostAt: number; movedAt: number; budget: number; hold: Item | null;
+  lostAt: number; movedAt: number; budget: number; hold: Item | null; q?: number;
 }
 export interface State {
   code: string; phase: "lobby" | "playing" | "result"; day: number; short: boolean;
@@ -22,7 +22,12 @@ export class RoomCore {
   constructor(public s: State) {
     // 段階4で保存した店に、配置の情報を補う
     const base = newShop();
-    for (const shop of [s.shop, s.backup]) if (shop) { shop.layout ??= base.layout; shop.zones ??= 0; shop.nextId ??= base.nextId; }
+    for (const shop of [s.shop, s.backup]) if (shop) {
+      shop.layout ??= base.layout; shop.zones ??= 0; shop.nextId ??= base.nextId;
+      shop.rank ??= 1; shop.rep ??= 50; shop.total ??= 0; shop.stock.tomato ??= 0; shop.stock.cheese ??= 0;
+    }
+    // 前の版の営業途中・集計は、準備からやり直す
+    if (s.kitchen?.sum?.rep === undefined) { if (s.backup) s.shop = s.backup; s.kitchen = newKitchen(); s.phase = "lobby"; s.pausedAt = null; }
     s.vote ??= null;
   }
   static create(code: string, key = "") { return new RoomCore({ code, key, shop: newShop(), backup: null, vote: null, phase: "lobby", day: 1, short: false, players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
@@ -71,7 +76,8 @@ export class RoomCore {
     const all = this.s.players;
     if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
       this.s.phase = "playing";
-      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 600_000, all.length, this.s.shop.layout);
+      this.addBoxes();
+      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 600_000, all.length, this.s.shop.layout, this.s.shop.rank);
       this.s.vote = null; this.s.kitchen.last = now;
       this.s.backup = structuredClone(this.s.shop);  // 中断時に戻す用
       for (const q of all) q.hold = null;
@@ -101,7 +107,12 @@ export class RoomCore {
 
   private close() {  // 集計へ。戻っていない人は参加者から外す
     this.s.phase = "result";
-    this.s.shop.money += this.s.kitchen.sum.sales;
+    const shop = this.s.shop, sum = this.s.kitchen.sum;
+    shop.money += sum.sales; shop.total += sum.sales;
+    shop.rep = Math.max(0, Math.min(100, shop.rep + sum.rep));
+    // ランクは1日に1段階まで
+    const next = RANKS[shop.rank];
+    if (next && shop.total >= next.total && shop.rep >= next.rep && shop.zones >= next.zones) { shop.rank++; sum.rankUp = true; this.addBoxes(); }
     this.s.backup = null;
     this.s.players = this.s.players.filter(p => p.connected);
     for (const p of this.s.players) { p.ready = false; p.excluded = false; p.hold = null; }
@@ -115,9 +126,26 @@ export class RoomCore {
 
   buy(item: string) {  // 仕入れは準備中だけ。所持金はマイナスにしない
     const i = INGREDIENTS.find(x => x === item) as Ingredient | undefined, shop = this.s.shop;
-    if (this.s.phase !== "lobby" || !i || shop.money < COST[i] * LOT) return;
+    if (this.s.phase !== "lobby" || !i || shop.rank < INGREDIENT_RANK[i] || shop.money < COST[i] * LOT) return;
     shop.money -= COST[i] * LOT; shop.spent += COST[i] * LOT;
     shop.stock[i] += LOT; shop.boughtDay[i] = this.s.day;
+  }
+
+  // ランクで解放された食材の箱を自動で置く(最初の5個は無料)
+  private addBoxes() {
+    const shop = this.s.shop;
+    for (const [kind, name] of [["tomato", "トマト箱"], ["cheese", "チーズ箱"]] as const) {
+      if (shop.rank < INGREDIENT_RANK[kind] || shop.layout.some(s => s.kind === kind)) continue;
+      const box = this.freeSpot({ id: kind, kind, name, x: 0, y: 0 });
+      if (box) { shop.layout = [...shop.layout, box]; shop.stock[kind] += 5; }
+    }
+  }
+  private freeSpot(base: Station): Station | null {
+    for (let y = 0; y < 9; y++) for (let x = mapCols(this.s.shop) - 1; x >= 0; x--) {
+      const s = { ...base, x, y };
+      if (this.fits([...this.s.shop.layout, s], s)) return s;
+    }
+    return null;
   }
 
   private editable(id: string) { return this.s.phase === "lobby" && !!this.get(id)?.connected; }
@@ -229,7 +257,7 @@ export class RoomCore {
       if (!this.paused) k.clock += Math.min(500, Math.max(0, now - k.last));
       k.last = now;
       if (this.paused) return false;
-      update(k);
+      update(k, this.s.shop.rank);
       if (!k.over) return false;
       this.close();
       return true;

@@ -24,6 +24,7 @@
   #map { flex: 1; min-height: 120px; overflow: hidden; position: relative; }
   #map canvas { position: absolute; left: 0; top: 0; }
   #oops { background: #a33; }
+  #lobbyInfo { max-height: 34vh; overflow-y: auto; touch-action: pan-y; }
   #stick { position: fixed; left: calc(6px + env(safe-area-inset-left)); bottom: calc(10px + env(safe-area-inset-bottom));
            width: 104px; height: 104px; border-radius: 50%; background: #0004; border: 2px solid #fff8; touch-action: none; }
   #knob { position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; border-radius: 50%; background: #fffc; pointer-events: none; }
@@ -32,7 +33,7 @@
          width: 96px; height: 96px; border-radius: 50%; font-size: 20px; touch-action: none; z-index: 1; opacity: .9; }
   @media (orientation: portrait) { #stick { left: 24px; bottom: 60px; width: 130px; height: 130px; } #knob { left: 43px; top: 43px; }
     #act { right: 24px; bottom: 60px; width: 130px; height: 130px; font-size: 24px; } }
-  #pause, #result { position: fixed; inset: 0; z-index: 2; background: #000c; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; }
+  #pause, #result { padding: 8px; overflow-y: auto; position: fixed; inset: 0; z-index: 2; background: #000c; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; }
   #resultText { white-space: pre-line; text-align: center; font-size: 18px; line-height: 1.8; }
   #rotate { display: none; }
   @media (orientation: portrait) and (pointer: coarse) { #rotate { display: block; text-align: center; color: #ffd27f; } }
@@ -53,8 +54,9 @@
     <div class="bar"><b id="status"></b><span>コード <b id="code"></b></span><button id="copy">招待URLをコピー</button><button id="copyKey">店の鍵をコピー</button><button id="view">全体を見る</button><button id="edit">配置換え</button>
       <button id="ready">準備完了</button><button id="length"></button><button id="leave">退室</button><button id="end" hidden>打ち切り</button></div>
     <div id="lobbyInfo"><div class="bar" id="members"></div>
-      <div class="bar"><b id="money"></b><button id="buy-bun"></button><button id="buy-lettuce"></button><button id="buy-patty"></button></div>
-      <div class="bar">注文を取る → パン+切レタス+焼パティを盛付台へ → 客席へ → 会計 → 片付け</div>
+      <div class="bar" id="rank"></div>
+      <div class="bar"><b id="money"></b><button id="buy-bun"></button><button id="buy-lettuce"></button><button id="buy-patty"></button><button id="buy-tomato"></button><button id="buy-cheese"></button></div>
+      <div class="bar" id="recipe"></div>
       <div class="bar" id="rotate">スマホを横向きにすると大きくなります</div></div>
     <div class="bar" id="orders" hidden></div>
     <div class="bar" id="editBar" hidden><b id="editText"></b>
