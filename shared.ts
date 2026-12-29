@@ -9,7 +9,7 @@ export const ITEM_NAME: Record<Item, string> = {
   bun: "パン", lettuce: "レタス", cut: "切レタス", raw: "生パティ", cooked: "焼パティ", burnt: "焦げ", burger: "バーガー", soup: "スープ",
   tomato: "トマト", tcut: "切トマト", cheese: "チーズ", salad: "サラダ", cheeseburger: "チーズバーガー",
 };
-export type Kind = "bun" | "lettuce" | "patty" | "board" | "stove" | "plate" | "counter" | "trash" | "table" | "soup" | "tomato" | "cheese";
+export type Kind = "bun" | "lettuce" | "patty" | "board" | "stove" | "plate" | "counter" | "trash" | "table" | "soup" | "tomato" | "cheese" | "fridge" | "freezer";
 export interface Station { id: string; kind: Kind; name: string; x: number; y: number; rot?: number; }
 const st = (id: string, kind: Kind, name: string, x: number, y: number): Station => ({ id, kind, name, x, y });
 export const defaultLayout = (): Station[] => [
@@ -27,6 +27,7 @@ export const mapCols = (shop: { zones: number }) => COLS + ZONE_W * shop.zones;
 export const EQUIPMENT: Partial<Record<Kind, { name: string; price: number }>> = {
   stove: { name: "コンロ", price: 800 }, board: { name: "まな板", price: 400 }, table: { name: "客席", price: 500 },
   plate: { name: "盛付台", price: 300 }, counter: { name: "台", price: 100 },
+  fridge: { name: "冷蔵庫", price: 1000 }, freezer: { name: "冷凍庫", price: 1500 },
 };
 export const SPAWN_TILES: [number, number][] = [[1, 1], [2, 1], [1, 2], [2, 2]];
 
@@ -90,10 +91,11 @@ export const GUESTS: Record<Guest, { name: string; rank: number; patience: numbe
   family: { name: "家族連れ", rank: 2, patience: 1.25, pay: 1, dishes: 2 },
   gourmet: { name: "グルメ", rank: 3, patience: 1, pay: 1.5, dishes: 1 },
 };
-export interface Shop { money: number; stock: Record<Ingredient, number>; spent: number; boughtDay: Partial<Record<Ingredient, number>>; layout: Station[]; zones: number; nextId: number; rank: number; rep: number; total: number; }
-export const newShop = (): Shop => ({ money: 1000, stock: { bun: 5, lettuce: 5, patty: 5, tomato: 0, cheese: 0 }, rank: 1, rep: 50, total: 0, spent: 0, boughtDay: {}, layout: defaultLayout(), zones: 0, nextId: 4 });
+export interface Shop { money: number; stock: Record<Ingredient, number>; spent: number; boughtDay: Partial<Record<Ingredient, number>>; layout: Station[]; zones: number; nextId: number; rank: number; rep: number; total: number;
+  farm: boolean; lots: Partial<Record<Ingredient, { n: number; left: number }[]>>; }
+export const newShop = (): Shop => ({ money: 1000, stock: { bun: 5, lettuce: 5, patty: 5, tomato: 0, cheese: 0 }, rank: 1, rep: 50, total: 0, farm: false, lots: {}, spent: 0, boughtDay: {}, layout: defaultLayout(), zones: 0, nextId: 4 });
 
-export interface Summary { sales: number; served: number; lost: number; happy: number; normal: number; unhappy: number; mistakes: number; perfect: number; rep: number; rankUp: boolean; }
+export interface Summary { sales: number; served: number; lost: number; happy: number; normal: number; unhappy: number; mistakes: number; perfect: number; rep: number; rankUp: boolean; spoiled: number; farmed: number; }
 export interface KitchenView {
   remain: number; lastOrder: boolean; sum: Summary;
   slots: Record<string, SlotView>; tables: Record<string, { state: TableState; sec: number; dishes: Dish[]; guest: Guest }>;

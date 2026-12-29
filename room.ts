@@ -1,5 +1,6 @@
 // ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
 import { SPEED, RANKS, INGREDIENT_RANK, EQUIPMENT, ZONE_PRICE, mapCols, layoutOk, COST, LOT, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type Kind, type Station, type RoomView, type Shop } from "./shared";
+import { endOfDay, reconcile, FARM_PRICE, FARM_RANK } from "./season";
 import { act, finish, kitchenView, newKitchen, update, type Kitchen } from "./kitchen";
 
 export const CONTINUE_AFTER = 30_000;  // 仕様: 切断30秒後に「続行」
@@ -24,7 +25,7 @@ export class RoomCore {
     const base = newShop();
     for (const shop of [s.shop, s.backup]) if (shop) {
       shop.layout ??= base.layout; shop.zones ??= 0; shop.nextId ??= base.nextId;
-      shop.rank ??= 1; shop.rep ??= 50; shop.total ??= 0; shop.stock.tomato ??= 0; shop.stock.cheese ??= 0;
+      shop.rank ??= 1; shop.rep ??= 50; shop.total ??= 0; shop.stock.tomato ??= 0; shop.stock.cheese ??= 0; shop.farm ??= false; shop.lots ??= {};
     }
     // 前の版の営業途中・集計は、準備からやり直す
     if (s.kitchen?.sum?.rep === undefined) { if (s.backup) s.shop = s.backup; s.kitchen = newKitchen(); s.phase = "lobby"; s.pausedAt = null; }
@@ -82,7 +83,7 @@ export class RoomCore {
     if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
       this.s.phase = "playing";
       this.addBoxes();
-      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 300_000, all.length, this.s.shop.layout, this.s.shop.rank);
+      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 300_000, all.length, this.s.shop.layout, this.s.shop.rank, this.s.day);
       this.s.vote = null; this.s.kitchen.last = now;
       this.s.backup = structuredClone(this.s.shop);  // 中断時に戻す用
       for (const q of all) q.hold = null;
@@ -116,6 +117,7 @@ export class RoomCore {
     shop.money += sum.sales; shop.total += sum.sales;
     shop.rep = Math.max(0, Math.min(100, shop.rep + sum.rep));
     // ランクは1日に1段階まで
+    Object.assign(sum, endOfDay(shop));
     const next = RANKS[shop.rank];
     if (next && shop.total >= next.total && shop.rep >= next.rep && shop.zones >= next.zones) { shop.rank++; sum.rankUp = true; this.addBoxes(); }
     this.s.backup = null;
@@ -133,7 +135,7 @@ export class RoomCore {
     const i = INGREDIENTS.find(x => x === item) as Ingredient | undefined, shop = this.s.shop;
     if (this.s.phase !== "lobby" || !i || shop.rank < INGREDIENT_RANK[i] || shop.money < COST[i] * LOT) return;
     shop.money -= COST[i] * LOT; shop.spent += COST[i] * LOT;
-    shop.stock[i] += LOT; shop.boughtDay[i] = this.s.day;
+    reconcile(shop); shop.stock[i] += LOT; reconcile(shop); shop.boughtDay[i] = this.s.day;
   }
 
   // ランクで解放された食材の箱を自動で置く(最初の5個は無料)
@@ -176,6 +178,7 @@ export class RoomCore {
   buyEquipment(id: string, kind: string) {
     const shop = this.s.shop, eq = Object.hasOwn(EQUIPMENT, kind) ? EQUIPMENT[kind as Kind] : undefined;
     if (!this.editable(id) || !eq || shop.money < eq.price) return;
+    if ((kind === "fridge" || kind === "freezer") && shop.layout.some(s => s.kind === kind)) return;  // 1台で十分
     const n = shop.nextId, name = kind === "table"
       ? `客席${1 + Math.max(0, ...shop.layout.filter(s => s.kind === "table").map(s => Number(s.name.slice(2)) || 0))}` : eq.name;
     // 広げた区画(右側)の空きから先に置く
@@ -202,9 +205,15 @@ export class RoomCore {
     const shop = this.s.shop, s = shop.layout.find(q => q.id === station);
     if (!this.editable(id) || !s) return;
     const price = EQUIPMENT[s.kind]?.price;
-    if (!price || (s.kind !== "counter" && shop.layout.filter(q => q.kind === s.kind).length <= 1)) return;
+    if (!price || (!["counter", "fridge", "freezer"].includes(s.kind) && shop.layout.filter(q => q.kind === s.kind).length <= 1)) return;
     if (!this.agreed(id, "sell:" + s.id)) return;
     shop.layout = shop.layout.filter(q => q !== s); shop.money += price / 2; this.changed();
+  }
+
+  buyFarm(id: string) {
+    const shop = this.s.shop;
+    if (!this.editable(id) || shop.farm || shop.rank < FARM_RANK || shop.money < FARM_PRICE) return;
+    shop.money -= FARM_PRICE; shop.spent += FARM_PRICE; shop.farm = true; this.changed();
   }
 
   unlock(id: string) {

@@ -107,3 +107,16 @@ ok(F.s.phase === "playing", "未準備の人が外れたら開始する");
 ok(F.s.kitchen.length === 300_000, "営業は5分");
 F.end(); F.nextDay(); F.s.shop.money = 5000; F.buyEquipment("p0", "table");
 ok(F.s.shop.layout.some(s => s.name === "客席4"), "客席は通し番号");
+// ---- 段階7 ----
+import { daysLeft, today } from "./season";
+const S = RoomCore.create("SSSSSS"); S.join("a", "", "a", 0); S.join("b", "", "b", 0);
+const day = () => { S.setReady("p0", true, 0); S.setReady("p1", true, 0); S.end(); };
+day(); ok(S.s.shop.stock.lettuce === 5 && daysLeft(S.s.shop, "lettuce") === 1, "1日で鮮度が下がる"); S.nextDay();
+S.buy("lettuce"); S.s.shop.stock.lettuce -= 3; day();
+ok(S.s.shop.stock.lettuce === 5 && S.s.kitchen.sum.spoiled >= 2, "古い順に使い、傷んだ分を捨てる"); S.nextDay();
+S.s.shop.money = 10000; S.s.shop.rank = 2; S.buyEquipment("p0", "fridge"); S.buyEquipment("p0", "fridge"); S.buyFarm("p0");
+ok(S.s.shop.layout.filter(s => s.kind === "fridge").length === 1 && S.s.shop.farm, "冷蔵庫は1台・農場");
+S.buy("tomato"); day(); ok(S.s.kitchen.sum.farmed === 6 && daysLeft(S.s.shop, "tomato") === 3, "収穫と冷蔵");
+ok(today(6, 1).crowd > today(1, 1).crowd && today(10, 1).note.includes("お祭り"), "曜日とお祭り");
+const old7: any = structuredClone(RoomCore.create("OOOOOO").s); delete old7.shop.farm; delete old7.shop.lots;
+ok(new RoomCore(old7).s.shop.farm === false, "前の版の保存を読める(段階7)");

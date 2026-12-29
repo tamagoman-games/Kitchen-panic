@@ -1,4 +1,5 @@
 import * as Phaser from "phaser";
+import { today, daysLeft, FARM_PRICE, FARM_RANK } from "./season";
 import { RANKS, GUESTS, INGREDIENT_RANK, ROWS, TILE, SPEED, EQUIPMENT, ZONE_PRICE, mapCols, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, type RoomView, type Station, type Kind } from "./shared";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -92,6 +93,12 @@ function render() {
   $("editBar").hidden = !editing;
   const shop = room.shop;
   $("money").textContent = `所持金 ¥${shop.money}`;
+  const d = today(room.day, shop.rank);
+  $("today").textContent = `${room.day}日目(${d.week}) ${d.note}`;
+  const farm = $("farm") as HTMLButtonElement;
+  farm.hidden = shop.rank < FARM_RANK;
+  farm.textContent = shop.farm ? "農場あり(毎日収穫)" : `農場を作る ¥${FARM_PRICE}`;
+  farm.disabled = shop.farm || shop.money < FARM_PRICE;
   const next = RANKS[shop.rank];
   $("rank").textContent = `ランク${shop.rank} ${RANKS[shop.rank - 1].name} / 評判${shop.rep}` + (next
     ? ` / 次: 累計売上 ${shop.total}/${next.total}・評判${next.rep}${next.zones ? "・区画1つ解放" : ""}` : "(最高ランク)");
@@ -99,7 +106,8 @@ function render() {
     (shop.rank >= 2 ? " | サラダ: 切レタス+切トマト" : "") + (shop.rank >= 3 ? " | チーズバーガー: 完成したバーガーにチーズ" : "") + " | スープ: 鍋を3回";
   for (const i of INGREDIENTS) {
     const b = $("buy-" + i) as HTMLButtonElement;
-    b.textContent = `${INGREDIENT_NAME[i]} ${shop.stock[i]} → +${LOT}(¥${COST[i] * LOT})`;
+    const left = daysLeft(shop, i);
+    b.textContent = `${INGREDIENT_NAME[i]} ${shop.stock[i]}${left ? `(あと${left}日)` : ""} +${LOT} ¥${COST[i] * LOT}`;
     b.disabled = shop.money < COST[i] * LOT;
     b.hidden = shop.rank < INGREDIENT_RANK[i];
   }
@@ -115,6 +123,7 @@ function render() {
     $("resultText").textContent = [`${room.day}日目の結果`, `売上 ¥${s.sales}`, `提供 ${s.served}品(上出来 ${s.perfect}) / 帰った客 ${s.lost}組 / 注文ミス ${s.mistakes}`,
       `評判 ${shop.rep}(${s.rep >= 0 ? "+" : ""}${s.rep})`, ...(s.rankUp ? [`★ランクアップ! ${RANKS[shop.rank - 1].name}(解放: ${RANKS[shop.rank - 1].unlock})`] : []),
       `満足 ${s.happy} ・ ふつう ${s.normal} ・ 不満 ${s.unhappy}`,
+      `傷んで捨てた ${s.spoiled ?? 0}個 / 農場の収穫 ${s.farmed ?? 0}個`,
       `支出(仕入れ・設備) ¥${shop.spent} / 利益 ¥${s.sales - shop.spent}`, `所持金 ¥${shop.money}(保存済み)`].join("\n");
   }
   $("members").textContent = room.players.map(p =>
@@ -145,11 +154,12 @@ function renderEdit() {
   $("editText").textContent = `所持金 ¥${shop.money} / ` + (sel ? `${sel.name}を選択中 → 空きマスをタップ` : "動かす設備をタップ");
   for (const [kind, eq] of Object.entries(EQUIPMENT)) {
     const b = $("eq-" + kind) as HTMLButtonElement;
-    b.textContent = `+${eq.name} ¥${eq.price}`; b.disabled = shop.money < eq.price;
+    const owned = (kind === "fridge" || kind === "freezer") && shop.layout.some(s => s.kind === kind);
+    b.textContent = owned ? `${eq.name}あり` : `+${eq.name} ¥${eq.price}`; b.disabled = owned || shop.money < eq.price;
   }
   const votes = (a: string) => room!.vote?.action === a ? ` (同意${room!.vote.by.length}/2)` : "";
   const price = sel && EQUIPMENT[sel.kind]?.price;
-  const sellable = !!sel && !!price && (sel.kind === "counter" || shop.layout.filter(s => s.kind === sel.kind).length > 1);
+  const sellable = !!sel && !!price && (["counter", "fridge", "freezer"].includes(sel.kind) || shop.layout.filter(s => s.kind === sel.kind).length > 1);
   $("rotate90").hidden = !sel;
   $("sell").hidden = !sellable;
   if (sellable) $("sell").textContent = `売る ¥${price! / 2}` + votes("sell:" + sel!.id);
@@ -191,7 +201,7 @@ class Kitchen extends Phaser.Scene {
     for (const l of this.labels.values()) l.destroy();
     this.labels.clear();
     for (const s of shop.layout) {
-      g.fillStyle(s.kind === "table" ? 0xb5654a : s.kind === "stove" ? 0x555555 : 0x8a6a4a)
+      g.fillStyle(s.kind === "table" ? 0xb5654a : s.kind === "fridge" ? 0x4f8fb0 : s.kind === "freezer" ? 0x35608c : s.kind === "stove" ? 0x555555 : 0x8a6a4a)
         .fillRect(s.x * TILE + 1, s.y * TILE + 1, TILE - 2, TILE - 2);
       // 向き(正面)の目印
       const [mx, my, mw, mh] = [[8, TILE - 9, TILE - 16, 5], [4, 8, 5, TILE - 16], [8, 4, TILE - 16, 5], [TILE - 9, 8, 5, TILE - 16]][s.rot ?? 0];
@@ -332,6 +342,7 @@ for (const kind of Object.keys(EQUIPMENT) as Kind[]) $("eq-" + kind).onclick = (
 $("rotate90").onclick = () => send({ t: "rotate", station: selected });
 $("sell").onclick = () => send({ t: "sell", station: selected });
 $("unlock").onclick = () => send({ t: "unlock" });
+$("farm").onclick = () => send({ t: "farm" });
 for (const i of INGREDIENTS) $("buy-" + i).onclick = () => send({ t: "buy", item: i });
 $("view").onclick = () => { follow = !follow; $("view").textContent = follow ? "全体を見る" : "拡大する"; };
 $("copyKey").onclick = async () => {

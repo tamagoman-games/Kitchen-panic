@@ -167,6 +167,7 @@ export class Room {
     else if (m.t === "buyEq") core.buyEquipment(id, String(m.kind));
     else if (m.t === "sell") core.sell(id, String(m.station));
     else if (m.t === "unlock") core.unlock(id);
+    else if (m.t === "farm") core.buyFarm(id);
     else if (m.t === "short") core.setShort(!!m.on);
     else if (m.t === "act" && typeof m.station === "string") core.act(id, m.station, now);
     else if (m.t === "leave") { core.leave(id); this.socks.delete(ws); ws.close(1000); }

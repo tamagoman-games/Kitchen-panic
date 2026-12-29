@@ -1,4 +1,5 @@
 // 料理と営業のルール。数値はすべて仮。
+import { today } from "./season";
 import { INGREDIENTS, PRICE, NEEDS, DISH_RANK, GUESTS, defaultLayout, reaches,
   type Dish, type Guest, type Ingredient, type Item, type KitchenView, type TableState, type Summary, type Shop, type Station } from "./shared";
 
@@ -13,16 +14,18 @@ const RECIPES: { dish: Dish; parts: Item[] }[] = [
 export interface Slot { item: Item | null; cuts: number; since: number; parts: Item[]; stove?: boolean; q?: number; }
 export interface Table { state: TableState; since: number; dishes: Dish[]; guest: Guest; bill: number; limit: number; }
 export interface Kitchen {
-  clock: number; last: number; length: number; rate: number; nextGuest: number; over: boolean; orders: number; guests: number;
+  clock: number; last: number; length: number; rate: number; nextGuest: number; over: boolean; orders: number; guests: number; mix?: Guest[];
   sum: Summary; slots: Record<string, Slot>; tables: Record<string, Table>;
 }
 // q は料理の出来(2=ちょうど、1=焼きすぎ気味)
 export interface Holder { hold: Item | null; x: number; y: number; q?: number; }
 
-export function newKitchen(length = 600_000, players = 2, layout: Station[] = defaultLayout(), rank = 1): Kitchen {
+export function newKitchen(length = 600_000, players = 2, layout: Station[] = defaultLayout(), rank = 1, day = 1): Kitchen {
+  const d = today(day, rank);
   return {
-    clock: 0, last: 0, length, rate: (PEOPLE_RATE[players] ?? 1) * (1 + 0.1 * (rank - 1)), nextGuest: 3000, over: false, orders: 0, guests: 0,
-    sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0, mistakes: 0, perfect: 0, rep: 0, rankUp: false },
+    mix: d.mix,
+    clock: 0, last: 0, length, rate: (PEOPLE_RATE[players] ?? 1) * (1 + 0.1 * (rank - 1)) * d.crowd, nextGuest: 3000, over: false, orders: 0, guests: 0,
+    sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0, mistakes: 0, perfect: 0, rep: 0, rankUp: false, spoiled: 0, farmed: 0 },
     slots: Object.fromEntries(layout.filter(s => s.kind !== "table").map(s => [s.id, { item: null, cuts: 0, since: 0, parts: [], stove: s.kind === "stove" }])),
     tables: Object.fromEntries(layout.filter(s => s.kind === "table").map(s => [s.id, { state: "empty", since: 0, dishes: [], guest: "student", bill: 0, limit: 0 }])),
   };
@@ -49,7 +52,7 @@ export function update(k: Kitchen, rank = 1) {
   if (k.clock < k.length - LAST_ORDER_MS && k.clock >= k.nextGuest) {
     const free = tables.find(t => t.state === "empty");
     if (free) {
-      const types = (Object.keys(GUESTS) as Guest[]).filter(g => GUESTS[g].rank <= rank);
+      const types = k.mix ?? (Object.keys(GUESTS) as Guest[]).filter(g => GUESTS[g].rank <= rank);
       free.guest = types[k.guests++ % types.length];
       free.dishes = []; free.bill = 0;
       set(free, "order", k.clock, ORDER_PATIENCE * GUESTS[free.guest].patience);
