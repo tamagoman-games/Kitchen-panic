@@ -1,5 +1,5 @@
 import * as Phaser from "phaser";
-import { COLS, ROWS, TILE, SPEED, STATIONS, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, type RoomView, type Station } from "./shared";
+import { ROWS, TILE, SPEED, EQUIPMENT, ZONE_PRICE, mapCols, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, type RoomView, type Station, type Kind } from "./shared";
 
 const $ = (id: string) => document.getElementById(id)!;
 const input = (id: string) => $(id) as HTMLInputElement;
@@ -12,6 +12,8 @@ const keys = new Set<string>();
 const stick = { x: 0, y: 0 };
 let target: Station | null = null;
 let follow = true;  // 自分を追いかけて拡大
+let editing = false;
+let selected = "";
 
 // ---- 保存(使えない環境でも動くようにする) ----
 function load(store: "session" | "local", key: string) {
@@ -82,7 +84,11 @@ function render() {
     room.phase === "lobby" ? `${room.day}日目 準備中` :
     room.phase === "result" ? `${room.day}日目 集計` :
     `${k.remain ? (k.lastOrder ? "受付終了 " : "残り ") + clock : "閉店作業"} 売上¥${k.sum.sales} 提供${k.sum.served}`;
-  $("lobbyInfo").hidden = room.phase !== "lobby";
+  if (room.phase !== "lobby") { editing = false; selected = ""; }
+  $("lobbyInfo").hidden = room.phase !== "lobby" || editing;
+  $("edit").hidden = room.phase !== "lobby";
+  $("edit").textContent = editing ? "配置を終える" : "配置換え";
+  $("editBar").hidden = !editing;
   const shop = room.shop;
   $("money").textContent = `所持金 ¥${shop.money}`;
   for (const i of INGREDIENTS) {
@@ -93,7 +99,7 @@ function render() {
   // 画面外の客席もわかるように一覧で出す
   $("orders").hidden = room.phase !== "playing";
   $("orders").textContent = Object.entries(k.tables).filter(([, t]) => t.state !== "empty" && t.state !== "eat").map(([id, t]) =>
-    `客席${id[1]}:${t.state === "order" ? "注文!" : t.state === "wait" ? `${ITEM_NAME[t.dish]}${t.sec}秒` : t.state === "pay" ? "会計" : "片付け"}`).join("  ") || "お客さん待ち";
+    `${room!.shop.layout.find(s => s.id === id)?.name ?? "客席"}:${t.state === "order" ? "注文!" : t.state === "wait" ? `${ITEM_NAME[t.dish]}${t.sec}秒` : t.state === "pay" ? "会計" : "片付け"}`).join("  ") || "お客さん待ち";
   $("orders").textContent += `  |  在庫 パン${shop.stock.bun} レタス${shop.stock.lettuce} 肉${shop.stock.patty}`;
   $("length").textContent = room.short ? "営業時間: お試し3分" : "営業時間: 10分";
   $("result").hidden = room.phase !== "result";
@@ -105,10 +111,13 @@ function render() {
   }
   $("members").textContent = room.players.map(p =>
     `${p.name}${p.id === myId ? "(自分)" : ""}:${!p.connected ? "切断" : room!.phase === "playing" ? "接続中" : p.ready ? "準備OK" : "準備中"}`).join(" / ");
+  renderEdit();
   $("ready").hidden = $("leave").hidden = $("length").hidden = $("copy").hidden = $("copyKey").hidden = room.phase !== "lobby";
+  if (editing) for (const id of ["ready", "leave", "length", "copy", "copyKey", "view"]) $(id).hidden = true;
+  else $("view").hidden = false;
   $("ready").textContent = mine?.ready ? "準備をやめる" : "準備完了";
   $("end").hidden = room.phase !== "playing";
-  $("act").hidden = $("stick").hidden = room.phase === "result";
+  $("act").hidden = $("stick").hidden = room.phase === "result" || editing;
   if (room.phase !== "playing") $("act").hidden = true;
   $("pause").hidden = !room.paused;
   if (room.paused) {
@@ -120,6 +129,33 @@ function render() {
   }
 }
 
+function renderEdit() {
+  if (!room || !editing) return;
+  const shop = room.shop, sel = shop.layout.find(s => s.id === selected);
+  $("editText").textContent = `所持金 ¥${shop.money} / ` + (sel ? `${sel.name}を選択中 → 空きマスをタップ` : "動かす設備をタップ");
+  for (const [kind, eq] of Object.entries(EQUIPMENT)) {
+    const b = $("eq-" + kind) as HTMLButtonElement;
+    b.textContent = `+${eq.name} ¥${eq.price}`; b.disabled = shop.money < eq.price;
+  }
+  const votes = (a: string) => room!.vote?.action === a ? ` (同意${room!.vote.by.length}/2)` : "";
+  const price = sel && EQUIPMENT[sel.kind]?.price;
+  const sellable = !!sel && !!price && (sel.kind === "counter" || shop.layout.filter(s => s.kind === sel.kind).length > 1);
+  $("rotate90").hidden = !sel;
+  $("sell").hidden = !sellable;
+  if (sellable) $("sell").textContent = `売る ¥${price! / 2}` + votes("sell:" + sel!.id);
+  const zone = ZONE_PRICE[shop.zones];
+  $("unlock").hidden = !zone;
+  if (zone) { $("unlock").textContent = `区画を解放 ¥${zone}` + votes("unlock"); ($("unlock") as HTMLButtonElement).disabled = shop.money < zone; }
+}
+
+function tapTile(x: number, y: number) {
+  if (!editing || !room) return;
+  const hit = room.shop.layout.find(s => s.x === x && s.y === y);
+  if (hit) selected = selected === hit.id ? "" : hit.id;
+  else if (selected) send({ t: "moveStation", station: selected, x, y });
+  renderEdit();
+}
+
 // ---- マップ ----
 class Kitchen extends Phaser.Scene {
   private chars = new Map<string, Phaser.GameObjects.Container>();
@@ -127,28 +163,45 @@ class Kitchen extends Phaser.Scene {
   private sent = "";
   private labels = new Map<string, Phaser.GameObjects.Text>();
   private mark!: any;
+  private ground!: any;
+  private drawn = "";
   create() {
-    const g = this.add.graphics();
-    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++)
+    this.ground = this.add.graphics();
+    this.mark = this.add.rectangle(0, 0, TILE, TILE).setStrokeStyle(5, 0xffd400).setVisible(false).setDepth(5);
+    this.input.on("pointerdown", (p: any) => tapTile(Math.floor(p.worldX / TILE), Math.floor(p.worldY / TILE)));
+  }
+  // 配置や区画が変わったときだけ描き直す
+  private drawMap() {
+    const shop = room!.shop, sig = JSON.stringify([shop.zones, shop.layout]);
+    if (sig === this.drawn) return;
+    this.drawn = sig;
+    const g = this.ground; g.clear();
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < mapCols(shop); x++)
       g.fillStyle((x + y) % 2 ? 0xf3e3c3 : 0xf8ecd2).fillRect(x * TILE, y * TILE, TILE, TILE);
-    for (const s of STATIONS) {
+    for (const l of this.labels.values()) l.destroy();
+    this.labels.clear();
+    for (const s of shop.layout) {
       g.fillStyle(s.kind === "table" ? 0xb5654a : s.kind === "stove" ? 0x555555 : 0x8a6a4a)
         .fillRect(s.x * TILE + 1, s.y * TILE + 1, TILE - 2, TILE - 2);
+      // 向き(正面)の目印
+      const [mx, my, mw, mh] = [[8, TILE - 9, TILE - 16, 5], [4, 8, 5, TILE - 16], [8, 4, TILE - 16, 5], [TILE - 9, 8, 5, TILE - 16]][s.rot ?? 0];
+      g.fillStyle(0xffe0a0).fillRect(s.x * TILE + mx, s.y * TILE + my, mw, mh);
       this.labels.set(s.id, this.add.text((s.x + 0.5) * TILE, (s.y + 0.5) * TILE, s.name,
-        { resolution: 2, fontSize: "20px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5));
+        { resolution: 2, fontSize: "20px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5).setDepth(2));
     }
-    this.mark = this.add.rectangle(0, 0, TILE, TILE).setStrokeStyle(5, 0xffd400).setVisible(false);
   }
   update(time: number, delta: number) {
     if (!room || !synced) return;
+    this.drawMap();
+    const shop = room.shop;
     let dx = stick.x + (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0);
     let dy = stick.y + (keys.has("s") || keys.has("arrowdown") ? 1 : 0) - (keys.has("w") || keys.has("arrowup") ? 1 : 0);
     const len = Math.hypot(dx, dy);
     if (len > 1) { dx /= len; dy /= len; }
-    if (!room.paused && len > 0.1) {
+    if (!room.paused && !editing && len > 0.1) {
       const step = SPEED * Math.min(delta, 50) / 1000;
-      if (!blocked(me.x + dx * step, me.y)) me.x += dx * step;
-      if (!blocked(me.x, me.y + dy * step)) me.y += dy * step;
+      if (!blocked(me.x + dx * step, me.y, shop)) me.x += dx * step;
+      if (!blocked(me.x, me.y + dy * step, shop)) me.y += dy * step;
     }
     const pos = `${me.x.toFixed(3)},${me.y.toFixed(3)}`;
     if (time - this.sentAt > 66 && pos !== this.sent && !room.paused) {
@@ -156,17 +209,18 @@ class Kitchen extends Phaser.Scene {
     }
     // 届く中で一番近い場所を光らせる
     target = room.phase === "playing" && !room.paused
-      ? STATIONS.filter(s => reaches(me.x, me.y, s)).sort((a, b) => distance(me.x, me.y, a) - distance(me.x, me.y, b))[0] ?? null
+      ? shop.layout.filter(s => reaches(me.x, me.y, s)).sort((a, b) => distance(me.x, me.y, a) - distance(me.x, me.y, b))[0] ?? null
       : null;
-    this.mark.setVisible(!!target);
-    if (target) this.mark.setPosition((target.x + 0.5) * TILE, (target.y + 0.5) * TILE);
-    for (const s of STATIONS) {
+    const lit = editing ? shop.layout.find(s => s.id === selected) : target;
+    this.mark.setVisible(!!lit);
+    if (lit) this.mark.setPosition((lit.x + 0.5) * TILE, (lit.y + 0.5) * TILE);
+    for (const s of shop.layout) {
       const v = room.kitchen.slots[s.id] ?? { item: null, parts: [], cuts: 0, sec: 0 };
       let text = s.name;
       if (v.item) text += "\n" + ITEM_NAME[v.item];
-      if (s.id === "board" && v.item === "lettuce") text += ` ${v.cuts}/4`;
-      if (s.id === "soup" && v.cuts) text += `\n${v.cuts}/3`;
-      if (s.id === "stove" && v.item === "raw") text += ` ${v.sec}秒`;
+      if (s.kind === "board" && v.item === "lettuce") text += ` ${v.cuts}/4`;
+      if (s.kind === "soup" && v.cuts) text += `\n${v.cuts}/3`;
+      if (s.kind === "stove" && v.item === "raw") text += ` ${v.sec}秒`;
       if (v.parts.length) text += "\n" + v.parts.map(i => ITEM_NAME[i][0]).join("+");
       const t = room.kitchen.tables[s.id];
       if (t && room.phase === "playing") {
@@ -184,6 +238,7 @@ class Kitchen extends Phaser.Scene {
         const body = this.add.rectangle(0, 0, TILE * 0.64, TILE * 0.64, COLORS[Number(p.id[1])]);
         const label = this.add.text(0, -TILE * 0.5, "", { fontSize: "22px", color: "#222", stroke: "#fff", strokeThickness: 4 }).setOrigin(0.5);
         c = this.add.container(p.x * TILE, p.y * TILE, [body, label]);
+        c.setDepth(3);
         this.chars.set(p.id, c);
       }
       (c.list[1] as Phaser.GameObjects.Text).setText(p.hold ? `${p.name}[${ITEM_NAME[p.hold]}]` : p.name);
@@ -193,21 +248,27 @@ class Kitchen extends Phaser.Scene {
       c.alpha = p.connected ? 1 : 0.35;
     }
     // カメラ: 拡大時は横7マス×縦5.5マスが入る大きさで自分を追う
-    const w = this.scale.width, h = this.scale.height, mw = COLS * TILE, mh = ROWS * TILE;
+    const w = this.scale.width, h = this.scale.height, mw = mapCols(shop) * TILE, mh = ROWS * TILE;
     const fit = Math.min(w / mw, h / mh);
-    const zoom = follow ? Math.max(fit, Math.min(w / (7 * TILE), h / (5.5 * TILE))) : fit;
+    const zoom = follow && !editing ? Math.max(fit, Math.min(w / (7 * TILE), h / (5.5 * TILE))) : fit;
     const center = (pos: number, view: number, size: number) => view >= size ? size / 2 : Math.max(view / 2, Math.min(size - view / 2, pos));
     this.cameras.main.setZoom(zoom).centerOn(center(me.x * TILE, w / zoom, mw), center(me.y * TILE, h / zoom, mh));
   }
 }
-const game = new Phaser.Game({
-  type: Phaser.AUTO, parent: "map", width: "100%", height: "100%", scene: Kitchen, backgroundColor: "#2e2620",
-  scale: { mode: Phaser.Scale.RESIZE },
-  input: { keyboard: false },
-});
-
-// 画面の大きさや向きが変わったら、マップを合わせ直す
-new ResizeObserver(() => game.scale.refresh()).observe($("map"));
+// 画面が隠れている(大きさ0の)状態で作ると真っ暗になるため、大きさが決まってから作る
+let game: Phaser.Game | null = null;
+function fitGame() {
+  const w = Math.floor($("map").clientWidth), h = Math.floor($("map").clientHeight);
+  if (w < 1 || h < 1) return;
+  if (game) game.scale.resize(w, h);
+  else game = new Phaser.Game({
+    type: Phaser.CANVAS, parent: "map", width: w, height: h, scene: Kitchen, backgroundColor: "#2e2620",
+    scale: { mode: Phaser.Scale.NONE }, input: { keyboard: false },
+  });
+}
+new ResizeObserver(fitGame).observe($("map"));
+// 不具合が起きたら画面に出す(原因を調べるため)
+addEventListener("error", e => { $("oops").textContent = "エラー: " + e.message; $("oops").hidden = false; });
 
 // ---- 操作 ----
 addEventListener("keydown", e => { if (!(e.target instanceof HTMLInputElement)) keys.add(e.key.toLowerCase()); });
@@ -253,6 +314,11 @@ $("create").onclick = () => {
   openShop("/api/create");
 };
 $("open").onclick = () => openShop("/api/open", { key: input("shopKey").value.replace(/[\s-]/g, "").toUpperCase() });
+$("edit").onclick = () => { editing = !editing; selected = ""; if (editing) send({ t: "ready", ready: false }); render(); };
+for (const kind of Object.keys(EQUIPMENT) as Kind[]) $("eq-" + kind).onclick = () => send({ t: "buyEq", kind });
+$("rotate90").onclick = () => send({ t: "rotate", station: selected });
+$("sell").onclick = () => send({ t: "sell", station: selected });
+$("unlock").onclick = () => send({ t: "unlock" });
 for (const i of INGREDIENTS) $("buy-" + i).onclick = () => send({ t: "buy", item: i });
 $("view").onclick = () => { follow = !follow; $("view").textContent = follow ? "全体を見る" : "拡大する"; };
 $("copyKey").onclick = async () => {

@@ -1,5 +1,5 @@
 // ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
-import { SPEED, COST, LOT, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type RoomView, type Shop } from "./shared";
+import { SPEED, EQUIPMENT, ZONE_PRICE, mapCols, layoutOk, COST, LOT, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type Kind, type Station, type RoomView, type Shop } from "./shared";
 import { act, finish, kitchenView, newKitchen, update, type Kitchen } from "./kitchen";
 
 export const CONTINUE_AFTER = 30_000;  // 仕様: 切断30秒後に「続行」
@@ -15,11 +15,17 @@ export interface State {
   code: string; phase: "lobby" | "playing" | "result"; day: number; short: boolean;
   players: Player[]; pausedAt: number | null; consents: string[]; kitchen: Kitchen;
   key: string; shop: Shop; backup: Shop | null;
+  vote: { action: string; by: string[] } | null;
 }
 
 export class RoomCore {
-  constructor(public s: State) {}
-  static create(code: string, key = "") { return new RoomCore({ code, key, shop: newShop(), backup: null, phase: "lobby", day: 1, short: false, players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
+  constructor(public s: State) {
+    // 段階4で保存した店に、配置の情報を補う
+    const base = newShop();
+    for (const shop of [s.shop, s.backup]) if (shop) { shop.layout ??= base.layout; shop.zones ??= 0; shop.nextId ??= base.nextId; }
+    s.vote ??= null;
+  }
+  static create(code: string, key = "") { return new RoomCore({ code, key, shop: newShop(), backup: null, vote: null, phase: "lobby", day: 1, short: false, players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
   private get(id: string) { return this.s.players.find(p => p.id === id); }
   get paused() { return this.s.pausedAt !== null; }
 
@@ -65,7 +71,8 @@ export class RoomCore {
     const all = this.s.players;
     if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
       this.s.phase = "playing";
-      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 600_000, all.length); this.s.kitchen.last = now;
+      this.s.kitchen = newKitchen(this.s.short ? 180_000 : 600_000, all.length, this.s.shop.layout);
+      this.s.vote = null; this.s.kitchen.last = now;
       this.s.backup = structuredClone(this.s.shop);  // 中断時に戻す用
       for (const q of all) q.hold = null;
       this.refresh(now);
@@ -113,11 +120,70 @@ export class RoomCore {
     shop.stock[i] += LOT; shop.boughtDay[i] = this.s.day;
   }
 
+  private editable(id: string) { return this.s.phase === "lobby" && !!this.get(id)?.connected; }
+  private changed() { for (const p of this.s.players) p.ready = false; }
+  // 置いても全設備に届き、誰にも重ならないか
+  private fits(layout: Station[], s: Station) {
+    return layoutOk(layout, mapCols(this.s.shop))
+      && !this.s.players.some(p => p.x + 0.32 > s.x && p.x - 0.32 < s.x + 1 && p.y + 0.32 > s.y && p.y - 0.32 < s.y + 1);
+  }
+
+  moveStation(id: string, station: string, x: number, y: number) {
+    const shop = this.s.shop, old = shop.layout.find(s => s.id === station);
+    if (!this.editable(id) || !old) return;
+    const moved = { ...old, x, y }, next = shop.layout.map(s => s === old ? moved : s);
+    if (this.fits(next, moved)) { shop.layout = next; this.changed(); }
+  }
+
+  rotate(id: string, station: string) {
+    const s = this.s.shop.layout.find(q => q.id === station);
+    if (this.editable(id) && s) s.rot = ((s.rot ?? 0) + 1) % 4;
+  }
+
+  buyEquipment(id: string, kind: string) {
+    const shop = this.s.shop, eq = Object.hasOwn(EQUIPMENT, kind) ? EQUIPMENT[kind as Kind] : undefined;
+    if (!this.editable(id) || !eq || shop.money < eq.price) return;
+    const n = shop.nextId, name = kind === "table" ? `客席${n}` : eq.name;
+    // 広げた区画(右側)の空きから先に置く
+    for (let x = mapCols(shop) - 1; x >= 0; x--) for (let y = 1; y < 9; y += 1) {
+      const s: Station = { id: `e${n}`, kind: kind as Kind, name, x, y };
+      const next = [...shop.layout, s];
+      if (!this.fits(next, s)) continue;
+      shop.layout = next; shop.money -= eq.price; shop.spent += eq.price; shop.nextId++; this.changed();
+      return;
+    }
+  }
+
+  // 売却と区画解放は2人の同意で実行
+  private agreed(id: string, action: string) {
+    const v = this.s.vote?.action === action ? this.s.vote : { action, by: [] as string[] };
+    if (!v.by.includes(id)) v.by.push(id);
+    const ok = v.by.filter(p => this.get(p)?.connected).length >= 2;
+    this.s.vote = ok ? null : v;
+    return ok;
+  }
+
+  // 必須の設備は最後の1つを売れない(台だけは全部売れる)
+  sell(id: string, station: string) {
+    const shop = this.s.shop, s = shop.layout.find(q => q.id === station);
+    if (!this.editable(id) || !s) return;
+    const price = EQUIPMENT[s.kind]?.price;
+    if (!price || (s.kind !== "counter" && shop.layout.filter(q => q.kind === s.kind).length <= 1)) return;
+    if (!this.agreed(id, "sell:" + s.id)) return;
+    shop.layout = shop.layout.filter(q => q !== s); shop.money += price / 2; this.changed();
+  }
+
+  unlock(id: string) {
+    const shop = this.s.shop, price = ZONE_PRICE[shop.zones];
+    if (!this.editable(id) || !price || shop.money < price || !this.agreed(id, "unlock")) return;
+    shop.money -= price; shop.spent += price; shop.zones++; this.changed();
+  }
+
   // 誰も接続していない店を鍵で開き直す。営業途中だった日は開始前に戻す
   reopen(code: string) {
     if (this.s.phase === "playing" && this.s.backup) { this.s.shop = this.s.backup; this.s.kitchen = newKitchen(); this.s.phase = "lobby"; }
     this.nextDay();
-    this.s.backup = null; this.s.code = code; this.s.players = []; this.s.pausedAt = null; this.s.consents = [];
+    this.s.backup = null; this.s.code = code; this.s.players = []; this.s.vote = null; this.s.pausedAt = null; this.s.consents = [];
   }
 
   setShort(on: boolean) {
@@ -141,7 +207,7 @@ export class RoomCore {
     if (dist > p.budget + 0.05) return false;
     const steps = Math.max(1, Math.ceil(dist / 0.1));
     for (let i = 1; i <= steps; i++)
-      if (blocked(p.x + (x - p.x) * i / steps, p.y + (y - p.y) * i / steps)) return false;
+      if (blocked(p.x + (x - p.x) * i / steps, p.y + (y - p.y) * i / steps, this.s.shop)) return false;
     p.budget = Math.max(0, p.budget - dist); p.x = x; p.y = y;
     return true;
   }
@@ -175,7 +241,7 @@ export class RoomCore {
 
   view(now: number): RoomView {
     return {
-      code: this.s.code, phase: this.s.phase, paused: this.paused, day: this.s.day, short: this.s.short, shop: this.s.shop,
+      code: this.s.code, phase: this.s.phase, paused: this.paused, day: this.s.day, short: this.s.short, shop: this.s.shop, vote: this.s.vote,
       continueIn: this.paused ? Math.max(0, Math.ceil((this.s.pausedAt! + CONTINUE_AFTER - now) / 1000)) : null,
       canContinue: this.canContinue(now), consents: this.s.consents,
       players: this.s.players.map(({ id, name, x, y, ready, connected, hold }) => ({ id, name, x, y, ready, connected, hold })),

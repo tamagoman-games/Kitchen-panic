@@ -21,7 +21,9 @@
           padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .bar { display: flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap; padding: 2px; font-size: 12px; }
   .bar button { min-height: 30px; padding: 2px 10px; font-size: 13px; }
-  #map { flex: 1; min-height: 0; overflow: hidden; }
+  #map { flex: 1; min-height: 120px; overflow: hidden; position: relative; }
+  #map canvas { position: absolute; left: 0; top: 0; }
+  #oops { background: #a33; }
   #stick { position: fixed; left: calc(6px + env(safe-area-inset-left)); bottom: calc(10px + env(safe-area-inset-bottom));
            width: 104px; height: 104px; border-radius: 50%; background: #0004; border: 2px solid #fff8; touch-action: none; }
   #knob { position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; border-radius: 50%; background: #fffc; pointer-events: none; }
@@ -48,13 +50,17 @@
     <div id="error" role="alert"></div>
   </div>
   <div id="game" hidden>
-    <div class="bar"><b id="status"></b><span>コード <b id="code"></b></span><button id="copy">招待URLをコピー</button><button id="copyKey">店の鍵をコピー</button><button id="view">全体を見る</button>
+    <div class="bar"><b id="status"></b><span>コード <b id="code"></b></span><button id="copy">招待URLをコピー</button><button id="copyKey">店の鍵をコピー</button><button id="view">全体を見る</button><button id="edit">配置換え</button>
       <button id="ready">準備完了</button><button id="length"></button><button id="leave">退室</button><button id="end" hidden>打ち切り</button></div>
     <div id="lobbyInfo"><div class="bar" id="members"></div>
       <div class="bar"><b id="money"></b><button id="buy-bun"></button><button id="buy-lettuce"></button><button id="buy-patty"></button></div>
       <div class="bar">注文を取る → パン+切レタス+焼パティを盛付台へ → 客席へ → 会計 → 片付け</div>
       <div class="bar" id="rotate">スマホを横向きにすると大きくなります</div></div>
     <div class="bar" id="orders" hidden></div>
+    <div class="bar" id="editBar" hidden><b id="editText"></b>
+      <button id="eq-stove"></button><button id="eq-board"></button><button id="eq-table"></button><button id="eq-plate"></button><button id="eq-counter"></button>
+      <button id="rotate90">回転</button><button id="sell"></button><button id="unlock"></button></div>
+    <div id="oops" class="bar" role="alert" hidden></div>
     <div id="map"></div>
     <button id="act" hidden>操作</button>
     <div id="stick"><div id="knob"></div></div>

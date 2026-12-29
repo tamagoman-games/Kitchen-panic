@@ -22,7 +22,8 @@ r.disconnect("p2", 92_000); r.consent("p0", 130_000); r.consent("p1", 130_000); 
 ok(r.s.players.length === 2 && r.s.phase === "result", "営業終了で未復帰者を外す");
 
 // ---- 料理と営業 ----
-import { STATIONS } from "./shared";
+import { defaultLayout, layoutOk } from "./shared";
+const STATIONS = defaultLayout();
 const g = RoomCore.create("GGGGGG"); let now = 0;
 for (const t of ["a","b"]) g.join(t, "", t, 0);
 const start = () => { g.setReady("p0", true, now); g.setReady("p1", true, now); };
@@ -62,3 +63,21 @@ g.s.shop.stock.bun = 3; at("bun"); g.reopen("HHHHHH");
 ok(g.s.shop.stock.bun === 0 && (g.s.phase as string) === "lobby", "中断した日は開始前に戻る");
 g.join("a", "", "a", now); g.join("b", "", "b", now);
 g.setShort(true); start(); wait(245_000); ok((g.s.phase as string) === "result", "お試し3分は延長を含め4分以内に終了");
+// ---- 配置と拡張 ----
+const L = RoomCore.create("LLLLLL"); L.join("a", "", "a", 0); L.join("b", "", "b", 0);
+const pos = (id: string) => L.s.shop.layout.find(s => s.id === id);
+ok(layoutOk(L.s.shop.layout, 14), "初期配置は通れる");
+L.moveStation("p0", "stove", 11, 3); ok(pos("stove")!.y === 3, "設備を移動");
+L.moveStation("p0", "stove", 1, 1); ok(pos("stove")!.y === 3, "開始位置には置けない");
+L.moveStation("p0", "c1", 1, 0); L.moveStation("p0", "c2", 0, 1); L.moveStation("p0", "bun", 1, 8); 
+L.moveStation("p0", "c3", 0, 0); ok(pos("c3")!.x === 6, "届かなくなる配置は不可");
+L.s.shop.money = 10000;
+L.buyEquipment("p0", "stove"); ok(L.s.shop.layout.filter(s => s.kind === "stove").length === 2, "設備を購入");
+L.sell("p0", "stove"); ok(!!pos("stove"), "売却は1人では実行しない"); L.sell("p1", "stove"); ok(!pos("stove"), "2人で売却");
+const last = L.s.shop.layout.find(s => s.kind === "stove")!.id; L.sell("p0", last); L.sell("p1", last); ok(!!pos(last), "最後のコンロは売れない");
+L.unlock("p0"); ok(L.s.shop.zones === 0, "解放は1人では実行しない"); L.unlock("p1"); ok((L.s.shop.zones as number) === 1, "区画を解放");
+L.setReady("p0", true, 0); L.setReady("p1", true, 0);
+const q = L.s.players[0], e = pos(last)!; q.x = e.x - 0.4; q.y = e.y + 0.5; q.hold = "raw";
+L.act("p0", last, 0); ok(L.s.kitchen.slots[last].item === "raw" && L.running, "買ったコンロで焼ける");
+const old: any = structuredClone(RoomCore.create("OOOOOO").s); delete old.shop.layout; delete old.shop.zones; delete old.vote;
+ok(new RoomCore(old).s.shop.layout.length === 14, "前の版で保存した店を読める");

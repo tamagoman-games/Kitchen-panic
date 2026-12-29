@@ -1,5 +1,5 @@
 // 料理と営業のルール。数値はすべて仮。
-import { STATIONS, INGREDIENTS, PRICE, reaches, type Ingredient, type Item, type KitchenView, type TableState, type Summary, type Shop } from "./shared";
+import { INGREDIENTS, defaultLayout, PRICE, reaches, type Ingredient, type Item, type KitchenView, type TableState, type Summary, type Shop, type Station } from "./shared";
 
 export const CUTS = 4, COOK_MS = 6000, BURN_MS = 12000;
 export const ORDER_PATIENCE = 40_000, FOOD_PATIENCE = 75_000, EAT_MS = 6000;
@@ -7,7 +7,7 @@ export const LAST_ORDER_MS = 60_000, OVERTIME_MS = 60_000;
 const PEOPLE_RATE: Record<number, number> = { 2: 1.0, 3: 1.35, 4: 1.7 };
 const PARTS: Item[] = ["bun", "cut", "cooked"];
 
-export interface Slot { item: Item | null; cuts: number; since: number; parts: Item[]; }
+export interface Slot { item: Item | null; cuts: number; since: number; parts: Item[]; stove?: boolean; }
 export interface Table { state: TableState; since: number; dish: "burger" | "soup"; }
 export interface Kitchen {
   clock: number; last: number; length: number; rate: number; nextGuest: number; over: boolean; orders: number;
@@ -15,12 +15,12 @@ export interface Kitchen {
 }
 export interface Holder { hold: Item | null; x: number; y: number; }
 
-export function newKitchen(length = 600_000, players = 2): Kitchen {
+export function newKitchen(length = 600_000, players = 2, layout: Station[] = defaultLayout()): Kitchen {
   return {
     clock: 0, last: 0, length, rate: PEOPLE_RATE[players] ?? 1, nextGuest: 3000, over: false, orders: 0,
     sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0 },
-    slots: Object.fromEntries(STATIONS.filter(s => s.kind !== "table").map(s => [s.id, { item: null, cuts: 0, since: 0, parts: [] }])),
-    tables: Object.fromEntries(STATIONS.filter(s => s.kind === "table").map(s => [s.id, { state: "empty", since: 0, dish: "burger" }])),
+    slots: Object.fromEntries(layout.filter(s => s.kind !== "table").map(s => [s.id, { item: null, cuts: 0, since: 0, parts: [], stove: s.kind === "stove" }])),
+    tables: Object.fromEntries(layout.filter(s => s.kind === "table").map(s => [s.id, { state: "empty", since: 0, dish: "burger" }])),
   };
 }
 
@@ -64,7 +64,7 @@ export function finish(k: Kitchen) {
 
 // 1回の「操作」。サーバーが1件ずつ順番に処理する
 export function act(k: Kitchen, p: Holder, stationId: string, shop: Shop) {
-  const st = STATIONS.find(s => s.id === stationId);
+  const st = shop.layout.find(s => s.id === stationId);
   if (k.over || !st || !reaches(p.x, p.y, st)) return;
 
   if (st.kind === "table") {
@@ -130,7 +130,7 @@ export function kitchenView(k: Kitchen): KitchenView {
     lastOrder: k.clock >= k.length - LAST_ORDER_MS,
     sum: k.sum,
     slots: Object.fromEntries(Object.entries(k.slots).map(([id, s]) => {
-      const stove = id === "stove";
+      const stove = s.stove ?? id === "stove";
       return [id, {
         item: stove ? stoveItem(k, s) : s.item, parts: s.parts, cuts: s.cuts,
         sec: stove && s.item ? Math.max(0, Math.ceil((COOK_MS - (k.clock - s.since)) / 1000)) : 0,
