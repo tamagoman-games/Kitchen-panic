@@ -1,6 +1,7 @@
 import { RoomCore, type State } from "./room";
 import html from "./index.html";
 import clientJs from "./client.txt";
+import { IMAGES } from "./assets";
 
 export interface Env { ROOM: DurableObjectNamespace; }
 const ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -37,6 +38,9 @@ export default {
       // 見つからないコードは、空のオブジェクトがエラーを返す
       return obj(found.to ?? "code:" + code).fetch(req);
     }
+    const img = url.pathname.match(/^\/img\/([a-z0-9_]+)\.png$/)?.[1];
+    if (img && Object.hasOwn(IMAGES, img))
+      return new Response(IMAGES[img], { headers: { "content-type": "image/png", "cache-control": "max-age=300" } });
     if (url.pathname === "/client.js")
       return new Response(clientJs, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
     if (url.pathname === "/")

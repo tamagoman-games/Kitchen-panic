@@ -1,10 +1,10 @@
 import * as Phaser from "phaser";
+import { IMAGE_KEYS } from "./keys";
 import { today, daysLeft, FARM_PRICE, FARM_RANK } from "./season";
 import { RANKS, GUESTS, INGREDIENT_RANK, ROWS, TILE, SPEED, EQUIPMENT, ZONE_PRICE, mapCols, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, type RoomView, type Station, type Kind } from "./shared";
 
 const $ = (id: string) => document.getElementById(id)!;
 const input = (id: string) => $(id) as HTMLInputElement;
-const COLORS = [0xe8604c, 0x3f8fd2, 0x4caf6a, 0xe3a21a];
 
 let ws: WebSocket | null = null;
 let code = "", myId = "", room: RoomView | null = null;
@@ -177,16 +177,22 @@ function tapTile(x: number, y: number) {
 }
 
 // ---- マップ ----
+type Img = Phaser.GameObjects.Image;
+type Spot = { base: Img; icons: Img[]; text: Phaser.GameObjects.Text };
 class Kitchen extends Phaser.Scene {
   private chars = new Map<string, Phaser.GameObjects.Container>();
   private sentAt = 0;
   private sent = "";
-  private labels = new Map<string, Phaser.GameObjects.Text>();
+  private spots = new Map<string, Spot>();
+  private floor: Img[] = [];
   private mark!: any;
-  private ground!: any;
+  private front!: any;
   private drawn = "";
+  preload() {
+    for (const k of IMAGE_KEYS) this.load.image(k, `/img/${k}.png`);
+  }
   create() {
-    this.ground = this.add.graphics();
+    this.front = this.add.graphics().setDepth(1.5);
     this.mark = this.add.rectangle(0, 0, TILE, TILE).setStrokeStyle(5, 0xffd400).setVisible(false).setDepth(5);
     this.input.on("pointerdown", (p: any) => tapTile(Math.floor(p.worldX / TILE), Math.floor(p.worldY / TILE)));
   }
@@ -195,20 +201,34 @@ class Kitchen extends Phaser.Scene {
     const shop = room!.shop, sig = JSON.stringify([shop.zones, shop.layout]);
     if (sig === this.drawn) return;
     this.drawn = sig;
-    const g = this.ground; g.clear();
+    for (const f of this.floor) f.destroy();
+    this.floor = [];
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < mapCols(shop); x++)
-      g.fillStyle((x + y) % 2 ? 0xf3e3c3 : 0xf8ecd2).fillRect(x * TILE, y * TILE, TILE, TILE);
-    for (const l of this.labels.values()) l.destroy();
-    this.labels.clear();
+      this.floor.push(this.add.image((x + 0.5) * TILE, (y + 0.5) * TILE, "floor").setDisplaySize(TILE, TILE).setDepth(0));
+    for (const s of this.spots.values()) for (const o of [s.base, s.text, ...s.icons]) o.destroy();
+    this.spots.clear();
+    this.front.clear();
     for (const s of shop.layout) {
-      g.fillStyle(s.kind === "table" ? 0xb5654a : s.kind === "fridge" ? 0x4f8fb0 : s.kind === "freezer" ? 0x35608c : s.kind === "stove" ? 0x555555 : 0x8a6a4a)
-        .fillRect(s.x * TILE + 1, s.y * TILE + 1, TILE - 2, TILE - 2);
-      // 向き(正面)の目印
-      const [mx, my, mw, mh] = [[8, TILE - 9, TILE - 16, 5], [4, 8, 5, TILE - 16], [8, 4, TILE - 16, 5], [TILE - 9, 8, 5, TILE - 16]][s.rot ?? 0];
-      g.fillStyle(0xffe0a0).fillRect(s.x * TILE + mx, s.y * TILE + my, mw, mh);
-      this.labels.set(s.id, this.add.text((s.x + 0.5) * TILE, (s.y + 0.5) * TILE, s.name,
-        { resolution: 2, fontSize: "20px", color: "#fff", align: "center", stroke: "#000", strokeThickness: 3 }).setOrigin(0.5).setDepth(2));
+      const cx = (s.x + 0.5) * TILE, cy = (s.y + 0.5) * TILE;
+      // 向き(正面)の目印。回転した設備だけに出す
+      if (s.rot) {
+        const [mx, my, mw, mh] = [[8, TILE - 7, TILE - 16, 4], [3, 8, 4, TILE - 16], [8, 3, TILE - 16, 4], [TILE - 7, 8, 4, TILE - 16]][s.rot];
+        this.front.fillStyle(0xffb347).fillRect(s.x * TILE + mx, s.y * TILE + my, mw, mh);
+      }
+      this.spots.set(s.id, {
+        base: this.add.image(cx, cy, "st_" + s.kind).setDisplaySize(TILE, TILE).setDepth(1),
+        icons: [0, 1, 2].map(() => this.add.image(cx, cy, "floor").setVisible(false).setDepth(2)),
+        text: this.add.text(cx, (s.y + 1) * TILE - 2, "", { resolution: 2, fontSize: "16px", color: "#fff", align: "center", stroke: "#5a3a2a", strokeThickness: 4 }).setOrigin(0.5, 1).setDepth(2.5),
+      });
     }
+  }
+  // アイコンを [画像名, 横, 縦, 大きさ] の指定で並べる
+  private icons(spot: Spot, list: [string, number, number, number][]) {
+    spot.icons.forEach((img, i) => {
+      const v = list[i];
+      img.setVisible(!!v);
+      if (v) img.setTexture(v[0]).setDisplaySize(v[3], v[3]).setPosition(spot.base.x + v[1], spot.base.y + v[2]);
+    });
   }
   update(time: number, delta: number) {
     if (!room || !synced) return;
@@ -239,32 +259,45 @@ class Kitchen extends Phaser.Scene {
     if (lit) this.mark.setPosition((lit.x + 0.5) * TILE, (lit.y + 0.5) * TILE);
     for (const s of shop.layout) {
       const v = room.kitchen.slots[s.id] ?? { item: null, parts: [], cuts: 0, sec: 0 };
-      let text = s.name;
-      if (v.item) text += "\n" + ITEM_NAME[v.item];
-      if (s.kind === "board" && (v.item === "lettuce" || v.item === "tomato")) text += ` ${v.cuts}/4`;
-      if (s.kind === "soup" && v.cuts) text += `\n${v.cuts}/3`;
-      if (s.kind === "stove" && v.item === "raw") text += ` ${v.sec}秒`;
-      if (v.parts.length) text += "\n" + v.parts.map(i => ITEM_NAME[i][0]).join("+");
+      const spot = this.spots.get(s.id)!;
+      let list: [string, number, number, number][] = [], text = "";
+      if (v.item) list = [["item_" + v.item, 0, -6, TILE * 0.7]];
+      else if (v.parts.length) list = v.parts.map((p, n) => ["item_" + p, (n - (v.parts.length - 1) / 2) * 20, -6, 30]);
+      if (s.kind === "board" && (v.item === "lettuce" || v.item === "tomato")) text = `${v.cuts}/4`;
+      if (s.kind === "soup" && v.cuts) text = `${v.cuts}/3`;
+      if (s.kind === "stove" && v.item) text = v.item === "raw" ? `${v.sec}秒` : v.item === "cooked" ? "できた!" : "焦げた";
       const t = room.kitchen.tables[s.id];
-      if (t && room.phase === "playing") {
-        const words = { empty: "", order: `${GUESTS[t.guest].name}\n注文!${t.sec}`, wait: `${t.dishes.map(d => ITEM_NAME[d].replace("チーズバーガー", "チーズB")).join("\n")}\n${t.sec}`, eat: "食事中", pay: "会計!", dirty: "片付け" };
-        if (t.state !== "empty") text += "\n" + words[t.state];
+      if (t && room.phase === "playing" && t.state !== "empty") {
+        const guest = "guest_" + t.guest;
+        if (t.state === "wait") {
+          list = [[guest, -16, -14, 34], ...t.dishes.map((d, n): [string, number, number, number] => ["item_" + d, 16, -14 + n * 24, 32])];
+          text = `${t.sec}`;
+        } else if (t.state === "dirty") text = "片付け";
+        else {
+          list = [[guest, 0, -8, TILE * 0.7]];
+          text = t.state === "order" ? `注文!${t.sec}` : t.state === "pay" ? "会計!" : "食事中";
+        }
       }
-      const label = this.labels.get(s.id)!;
-      if (label.text !== text) label.setText(text);
+      if (s.kind === "table" && !text) text = s.name;  // 上の注文一覧と対応させる
+      this.icons(spot, list);
+      if (spot.text.text !== text) spot.text.setText(text);
     }
     const alive = new Set(room.players.map(p => p.id));
     for (const [id, c] of this.chars) if (!alive.has(id)) { c.destroy(); this.chars.delete(id); }
     for (const p of room.players) {
       let c = this.chars.get(p.id);
       if (!c) {
-        const body = this.add.rectangle(0, 0, TILE * 0.64, TILE * 0.64, COLORS[Number(p.id[1])]);
-        const label = this.add.text(0, -TILE * 0.5, "", { fontSize: "22px", color: "#222", stroke: "#fff", strokeThickness: 4 }).setOrigin(0.5);
-        c = this.add.container(p.x * TILE, p.y * TILE, [body, label]);
+        const body = this.add.image(0, -6, "chef_" + p.id[1]).setDisplaySize(TILE * 0.9, TILE * 0.9);
+        const label = this.add.text(0, TILE * 0.45, "", { resolution: 2, fontSize: "16px", color: "#222", stroke: "#fff", strokeThickness: 4 }).setOrigin(0.5);
+        const hold = this.add.image(0, -TILE * 0.6, "floor").setVisible(false);
+        c = this.add.container(p.x * TILE, p.y * TILE, [body, label, hold]);
         c.setDepth(3);
         this.chars.set(p.id, c);
       }
-      (c.list[1] as Phaser.GameObjects.Text).setText(p.hold ? `${p.name}[${ITEM_NAME[p.hold]}]` : p.name);
+      (c.list[1] as Phaser.GameObjects.Text).setText(p.name);
+      const held = c.list[2] as Img;
+      held.setVisible(!!p.hold);
+      if (p.hold) held.setTexture("item_" + p.hold).setDisplaySize(36, 36);
       const t = p.id === myId ? me : p;
       const k = p.id === myId ? 1 : Math.min(1, delta / 80);  // 他の人は滑らかに追従
       c.x += (t.x * TILE - c.x) * k; c.y += (t.y * TILE - c.y) * k;
