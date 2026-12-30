@@ -185,6 +185,7 @@ class Kitchen extends Phaser.Scene {
   private sent = "";
   private spots = new Map<string, Spot>();
   private floor: Img[] = [];
+  private under!: any;
   private mark!: any;
   private front!: any;
   private drawn = "";
@@ -192,6 +193,7 @@ class Kitchen extends Phaser.Scene {
     for (const k of IMAGE_KEYS) this.load.image(k, `/img/${k}.png`);
   }
   create() {
+    this.under = this.add.graphics().setDepth(-1);
     this.front = this.add.graphics().setDepth(1.5);
     this.mark = this.add.rectangle(0, 0, TILE, TILE).setStrokeStyle(5, 0xffd400).setVisible(false).setDepth(5);
     this.input.on("pointerdown", (p: any) => tapTile(Math.floor(p.worldX / TILE), Math.floor(p.worldY / TILE)));
@@ -203,8 +205,10 @@ class Kitchen extends Phaser.Scene {
     this.drawn = sig;
     for (const f of this.floor) f.destroy();
     this.floor = [];
+    // タイルの境目にすき間ができても暗い背景が見えないように、下地を塗ってタイルを少し重ねる
+    this.under.clear().fillStyle(0xf6e2be).fillRect(0, 0, mapCols(shop) * TILE, ROWS * TILE);
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < mapCols(shop); x++)
-      this.floor.push(this.add.image((x + 0.5) * TILE, (y + 0.5) * TILE, "floor").setDisplaySize(TILE, TILE).setDepth(0));
+      this.floor.push(this.add.image((x + 0.5) * TILE, (y + 0.5) * TILE, "floor").setDisplaySize(TILE + 2, TILE + 2).setDepth(0));
     for (const s of this.spots.values()) for (const o of [s.base, s.text, ...s.icons]) o.destroy();
     this.spots.clear();
     this.front.clear();
