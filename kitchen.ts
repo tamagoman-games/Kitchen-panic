@@ -25,7 +25,7 @@ export function newKitchen(length = 600_000, players = 2, layout: Station[] = de
   return {
     mix: d.mix,
     clock: 0, last: 0, length, rate: (PEOPLE_RATE[players] ?? 1) * (1 + 0.1 * (rank - 1)) * d.crowd, nextGuest: 3000, over: false, orders: 0, guests: 0,
-    sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0, mistakes: 0, perfect: 0, rep: 0, rankUp: false, spoiled: 0, farmed: 0 },
+    sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0, mistakes: 0, perfect: 0, rep: 0, rankUp: false, farmed: 0 },
     slots: Object.fromEntries(layout.filter(s => s.kind !== "table").map(s => [s.id, { item: null, cuts: 0, since: 0, parts: [], stove: s.kind === "stove" }])),
     tables: Object.fromEntries(layout.filter(s => s.kind === "table").map(s => [s.id, { state: "empty", since: 0, dishes: [], guest: "student", bill: 0, limit: 0 }])),
   };
@@ -88,7 +88,7 @@ export function act(k: Kitchen, p: Holder, stationId: string, shop: Shop) {
     const t = k.tables[st.id];
     if (!t) return;
     const guest = GUESTS[t.guest];
-    if (t.state === "order" && !p.hold) {
+    if (t.state === "order") {  // 何か持っていても注文は取れる
       t.dishes = Array.from({ length: guest.dishes }, () => chooseDish(k, shop));
       set(t, "wait", k.clock, FOOD_PATIENCE * guest.patience + EXTRA_DISH_MS * (guest.dishes - 1));
     } else if (t.state === "wait" && p.hold) {
