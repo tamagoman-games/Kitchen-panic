@@ -356,6 +356,7 @@ new ResizeObserver(fitGame).observe($("map"));
 addEventListener("error", e => { $("oops").textContent = "エラー: " + e.message; $("oops").hidden = false; });
 
 // ---- 操作 ----
+const doAct = () => { if (target) { send({ t: "move", x: me.x, y: me.y }); send({ t: "act", station: target.id }); } };
 // キーは位置(e.code)で判定する。日本語入力がオンでも動く
 const press = (id: string) => { const b = $(id) as HTMLButtonElement; if (!b.hidden && !b.disabled && b.offsetParent !== null) b.click(); };
 addEventListener("keydown", e => {
