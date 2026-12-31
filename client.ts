@@ -19,6 +19,7 @@ const keys = new Set<string>();
 const stick = { x: 0, y: 0 };
 let target: Station | null = null;
 let lot = 5;  // まとめ買いの個数
+const PC = matchMedia("(hover: hover) and (pointer: fine)").matches;
 let follow = true;  // 自分を追いかけて拡大
 let editing = false;
 let selected = "";
@@ -258,8 +259,8 @@ class Kitchen extends Phaser.Scene {
     if (!room || !synced) return;
     this.drawMap();
     const shop = room.shop;
-    let dx = stick.x + (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0);
-    let dy = stick.y + (keys.has("s") || keys.has("arrowdown") ? 1 : 0) - (keys.has("w") || keys.has("arrowup") ? 1 : 0);
+    let dx = stick.x + (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
+    let dy = stick.y + (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0) - (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0);
     const len = Math.hypot(dx, dy);
     if (len > 1) { dx /= len; dy /= len; }
     if (!room.paused && !editing && len > 0.1) {
@@ -333,7 +334,8 @@ class Kitchen extends Phaser.Scene {
     // カメラ: 拡大時は横7マス×縦5.5マスが入る大きさで自分を追う
     const w = this.scale.width, h = this.scale.height, mw = mapCols(shop) * TILE, mh = ROWS * TILE;
     const fit = Math.min(w / mw, h / mh);
-    const zoom = follow && !editing ? Math.max(fit, Math.min(w / (7 * TILE), h / (5.5 * TILE))) : fit;
+    const max = PC ? 1.5 : Infinity;  // PCの大きい画面では拡大しすぎない
+    const zoom = follow && !editing ? Math.max(fit, Math.min(w / (7 * TILE), h / (5.5 * TILE), max)) : fit;
     const center = (pos: number, view: number, size: number) => view >= size ? size / 2 : Math.max(view / 2, Math.min(size - view / 2, pos));
     this.cameras.main.setZoom(zoom).centerOn(center(me.x * TILE, w / zoom, mw), center(me.y * TILE, h / zoom, mh));
   }
@@ -354,13 +356,34 @@ new ResizeObserver(fitGame).observe($("map"));
 addEventListener("error", e => { $("oops").textContent = "エラー: " + e.message; $("oops").hidden = false; });
 
 // ---- 操作 ----
-addEventListener("keydown", e => { if (!(e.target instanceof HTMLInputElement)) keys.add(e.key.toLowerCase()); });
-const doAct = () => { if (target) { send({ t: "move", x: me.x, y: me.y }); send({ t: "act", station: target.id }); } };
+// キーは位置(e.code)で判定する。日本語入力がオンでも動く
+const press = (id: string) => { const b = $(id) as HTMLButtonElement; if (!b.hidden && !b.disabled && b.offsetParent !== null) b.click(); };
 addEventListener("keydown", e => {
-  if (!e.repeat && (e.key === "e" || e.key === "E" || e.key === " ") && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); doAct(); }
+  if (e.ctrlKey || e.metaKey || e.altKey) { keys.clear(); return; }
+  if (e.target instanceof HTMLInputElement) {
+    if (e.key === "Enter" && !e.isComposing) press(e.target.id === "shopKey" ? "open" : e.target.id === "joinCode" ? "join" : "");
+    return;
+  }
+  if ($("game").hidden) return;
+  if (e.code === "Space" || e.code === "Enter" || e.code.startsWith("Arrow")) e.preventDefault();
+  keys.add(e.code);
+  if (e.repeat) return;
+  if (e.code === "KeyE" || e.code === "Space") doAct();
+  else if (e.code === "Enter") press($("result").hidden ? "ready" : "next");
+  else if (e.code === "KeyV") press("view");
+  else if (e.code === "KeyM") press("edit");
+  else if (e.code === "KeyR" && editing && selected) press("rotate90");
+  else if (e.code === "KeyB") press($("book").hidden ? "recipeBtn" : "bookClose");
+  else if (e.code === "Escape") {
+    if (!$("book").hidden) press("bookClose");
+    else if (selected) { selected = ""; renderEdit(); }
+    else if (editing) press("edit");
+  }
 });
+// クリックしたボタンに残った選択で、Spaceが二重に効かないようにする
+addEventListener("click", e => { if (e.target instanceof HTMLButtonElement) e.target.blur(); });
 $("act").addEventListener("pointerdown", e => { e.preventDefault(); doAct(); });
-addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+addEventListener("keyup", e => keys.delete(e.code));
 addEventListener("blur", () => keys.clear());
 
 const pad = $("stick"), knob = $("knob");

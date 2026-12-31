@@ -29,7 +29,9 @@
   #stick { position: fixed; left: calc(6px + env(safe-area-inset-left)); bottom: calc(10px + env(safe-area-inset-bottom));
            width: 104px; height: 104px; border-radius: 50%; background: #0004; border: 2px solid #fff8; touch-action: none; }
   #knob { position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; border-radius: 50%; background: #fffc; pointer-events: none; }
-  @media (hover: hover) and (pointer: fine) { #stick { display: none; } }
+  @media (hover: hover) and (pointer: fine) { #stick { display: none; } #act { display: none; } .bar { font-size: 15px; } .bar button { min-height: 34px; font-size: 15px; cursor: pointer; } }
+  #keyHelp { display: none; opacity: .75; }
+  @media (hover: hover) and (pointer: fine) { #keyHelp { display: flex; } }
   #act { position: fixed; right: calc(6px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom));
          width: 96px; height: 96px; border-radius: 50%; font-size: 20px; touch-action: none; z-index: 1; opacity: .9; }
   @media (orientation: portrait) { #stick { left: 24px; bottom: 60px; width: 130px; height: 130px; } #knob { left: 43px; top: 43px; }
@@ -67,6 +69,7 @@
       
       <button id="rotate90">回転</button><button id="sell"></button><button id="unlock"></button></div>
     <div id="oops" class="bar" role="alert" hidden></div>
+    <div class="bar" id="keyHelp">移動 WASD/矢印 ・ 操作 E/Space ・ 準備 Enter ・ 配置換え M(回転 R) ・ 表示切替 V ・ レシピ B ・ 閉じる Esc</div>
     <div id="map"></div>
     <button id="act" hidden>操作</button>
     <div id="stick"><div id="knob"></div></div>
