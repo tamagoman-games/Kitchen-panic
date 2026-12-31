@@ -1,5 +1,5 @@
 // ルームのルール本体。Cloudflareに依存しないので単体でテストできる。
-import { SPEED, RANKS, INGREDIENT_RANK, EQUIPMENT, ZONE_PRICE, mapCols, layoutOk, COST, LOT, STOCK_MAX, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type Kind, type Station, type RoomView, type Shop } from "./shared";
+import { SPEED, RANKS, DISHES, BOX_NAME, available, unlocked, equipLimit, EQUIPMENT, ZONE_PRICE, mapCols, layoutOk, COST, LOT, STOCK_MAX, INGREDIENTS, blocked, newShop, type Ingredient, type Item, type Kind, type Station, type RoomView, type Shop } from "./shared";
 import { endOfDay, FARM_PRICE, FARM_RANK } from "./season";
 import { act, finish, kitchenView, newKitchen, update, type Kitchen } from "./kitchen";
 
@@ -25,14 +25,15 @@ export class RoomCore {
     const base = newShop();
     for (const shop of [s.shop, s.backup]) if (shop) {
       shop.layout ??= base.layout; shop.zones ??= 0; shop.nextId ??= base.nextId;
-      shop.rank ??= 1; shop.rep ??= 50; shop.total ??= 0; shop.stock.tomato ??= 0; shop.stock.cheese ??= 0; shop.farm ??= false;
+      shop.rank ??= 1; shop.rep ??= 50; shop.total ??= 0; shop.stock.tomato ??= 0; shop.stock.cheese ??= 0; shop.farm ??= false; shop.unlocked ??= [];
+      for (const i of INGREDIENTS) shop.stock[i] ??= 0;
       // 廃止した冷蔵庫・冷凍庫は撤去して、代金を全額返す
       const removed: Record<string, number> = { fridge: 1000, freezer: 1500 };
       for (const q of shop.layout) shop.money += removed[q.kind as string] ?? 0;
       shop.layout = shop.layout.filter(q => !((q.kind as string) in removed));
     }
     // 前の版の営業途中・集計は、準備からやり直す
-    if (s.kitchen?.sum?.rep === undefined) { if (s.backup) s.shop = s.backup; s.kitchen = newKitchen(); s.phase = "lobby"; s.pausedAt = null; }
+    if (s.kitchen?.sum?.rep === undefined || Object.values(s.kitchen.slots).some(q => !q.kind)) { if (s.backup) s.shop = s.backup; s.kitchen = newKitchen(); s.phase = "lobby"; s.pausedAt = null; }
     s.vote ??= null;
   }
   static create(code: string, key = "") { return new RoomCore({ code, key, shop: newShop(), backup: null, vote: null, phase: "lobby", day: 1, short: false, players: [], pausedAt: null, consents: [], kitchen: newKitchen() }); }
@@ -86,7 +87,7 @@ export class RoomCore {
     const all = this.s.players;
     if (all.length >= 2 && all.every(q => q.connected && q.ready)) {
       this.s.phase = "playing";
-      this.addBoxes();
+      this.checkUnlocks();
       this.s.kitchen = newKitchen(this.s.short ? 180_000 : 300_000, all.length, this.s.shop.layout, this.s.shop.rank, this.s.day);
       this.s.vote = null; this.s.kitchen.last = now;
       this.s.backup = structuredClone(this.s.shop);  // 中断時に戻す用
@@ -123,7 +124,8 @@ export class RoomCore {
     // ランクは1日に1段階まで
     Object.assign(sum, endOfDay(shop));
     const next = RANKS[shop.rank];
-    if (next && shop.total >= next.total && shop.rep >= next.rep && shop.zones >= next.zones) { shop.rank++; sum.rankUp = true; this.addBoxes(); }
+    if (next && shop.total >= next.total && shop.rep >= next.rep && shop.zones >= next.zones) { shop.rank++; sum.rankUp = true; }
+    sum.newDishes = this.checkUnlocks();
     this.s.backup = null;
     this.s.players = this.s.players.filter(p => p.connected);
     for (const p of this.s.players) { p.ready = false; p.excluded = false; p.hold = null; }
@@ -137,21 +139,28 @@ export class RoomCore {
 
   buy(item: string) {  // 仕入れは準備中だけ。上限は99個、所持金はマイナスにしない
     const i = INGREDIENTS.find(x => x === item) as Ingredient | undefined, shop = this.s.shop;
-    if (this.s.phase !== "lobby" || !i || shop.rank < INGREDIENT_RANK[i]) return;
+    if (this.s.phase !== "lobby" || !i || !available(shop, i)) return;
     const n = Math.min(LOT, STOCK_MAX - shop.stock[i]);
     if (n <= 0 || shop.money < COST[i] * n) return;
     shop.money -= COST[i] * n; shop.spent += COST[i] * n;
     shop.stock[i] += n; shop.boughtDay[i] = this.s.day;
   }
 
-  // ランクで解放された食材の箱を自動で置く(最初の5個は無料)
-  private addBoxes() {
-    const shop = this.s.shop;
-    for (const [kind, name] of [["tomato", "トマト箱"], ["cheese", "チーズ箱"]] as const) {
-      if (shop.rank < INGREDIENT_RANK[kind] || shop.layout.some(s => s.kind === kind)) continue;
-      const box = this.freeSpot({ id: kind, kind, name, x: 0, y: 0 });
+  // 条件を満たした料理を解放し(戻らない)、必要な食材の箱を置く
+  private checkUnlocks(): string[] {
+    const shop = this.s.shop, fresh: string[] = [];
+    for (const [id, d] of Object.entries(DISHES)) {
+      const o = d.open;
+      if (!o || shop.unlocked.includes(id) || shop.total < o.total || shop.rep < (o.rep ?? 0) || this.s.day < (o.day ?? 0) || shop.zones < (o.zones ?? 0)) continue;
+      shop.unlocked.push(id); fresh.push(id);
+    }
+    // 箱は自動で置き、最初の5個は無料
+    for (const kind of INGREDIENTS) {
+      if (!available(shop, kind) || shop.layout.some(s => s.kind === kind)) continue;
+      const box = this.freeSpot({ id: kind, kind, name: BOX_NAME(kind), x: 0, y: 0 });
       if (box) { shop.layout = [...shop.layout, box]; shop.stock[kind] += 5; }
     }
+    return fresh;
   }
   private freeSpot(base: Station): Station | null {
     for (let y = 0; y < 9; y++) for (let x = mapCols(this.s.shop) - 1; x >= 0; x--) {
@@ -184,6 +193,7 @@ export class RoomCore {
   buyEquipment(id: string, kind: string) {
     const shop = this.s.shop, eq = Object.hasOwn(EQUIPMENT, kind) ? EQUIPMENT[kind as Kind] : undefined;
     if (!this.editable(id) || !eq || shop.money < eq.price) return;
+    if (shop.layout.filter(s => s.kind === kind).length >= equipLimit(kind, shop.zones)) return;
     const n = shop.nextId, name = kind === "table"
       ? `客席${1 + Math.max(0, ...shop.layout.filter(s => s.kind === "table").map(s => Number(s.name.slice(2)) || 0))}` : eq.name;
     // 広げた区画(右側)の空きから先に置く

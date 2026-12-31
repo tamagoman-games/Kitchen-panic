@@ -119,3 +119,35 @@ S.end(); ok(S.s.shop.stock.bun === 99, "食材は傷まない");
 ok(today(6, 1).crowd > today(1, 1).crowd, "曜日");
 const oldF: any = structuredClone(RoomCore.create("OOOOOO").s); oldF.shop.layout.push({ id: "e9", kind: "fridge", name: "冷蔵庫", x: 0, y: 0 });
 const nf = new RoomCore(oldF).s.shop; ok(nf.money === 2000 && nf.layout.length === 14, "冷蔵庫は返金して撤去");
+// ---- 料理拡張 ----
+import { DISHES, ITEM_NAME, PROCESS, canMake } from "./shared";
+import { existsSync } from "fs";
+const E = RoomCore.create("EEEEEE"); E.join("a", "", "a", 0); E.join("b", "", "b", 0);
+E.s.shop.total = 99999; E.s.shop.rep = 100; E.s.shop.rank = 4; E.s.shop.zones = 2; E.s.day = 9; E.s.shop.money = 999999;
+for (const k of ["boil", "fryer", "oven", "cooker", "mixer"]) E.buyEquipment("p0", k);
+E.buyEquipment("p0", "oven"); E.buyEquipment("p0", "oven"); E.buyEquipment("p0", "oven");
+ok(E.s.shop.layout.filter(s => s.kind === "oven").length === 3, "設置上限");
+let ms = 0; E.setReady("p0", true, ms); E.setReady("p1", true, ms);
+ok(Object.keys(DISHES).every(d => canMake(E.s.shop, d)), "全料理の設備と食材が揃う");
+const H = E.s.players[0];
+const touch = (kind: string) => { const s = E.s.shop.layout.find(q => q.kind === kind)!;
+  const c = [[0.5, 1.4], [0.5, -0.4], [-0.4, 0.5], [1.4, 0.5]][0]; H.x = s.x + c[0]; H.y = s.y + 0.6 + 0.8; 
+  if (H.y > 8.6) H.y = s.y - 0.4; E.act("p0", s.id, ms); };
+const pass = (n: number) => { for (let i = 0; i < n; i += 500) E.tick(ms += 500); };
+const src: Record<string, [string, string]> = {};
+for (const [k, pr] of Object.entries(PROCESS)) for (const [a, b] of Object.entries(pr.map)) src[b] = [k, a];
+const make = (item: string) => {
+  if (item === "raw") return touch("patty");
+  if (src[item]) { const [kind, from] = src[item]; make(from); touch(kind);
+    if (PROCESS[kind].type === "tap") { for (let i = 0; i < 4; i++) touch(kind); touch(kind); } else { pass(6500); touch(kind); } return; }
+  const d = DISHES[item === "rawpizza" ? "pizza" : item];
+  if (item === "soup") { touch("soup"); touch("soup"); return touch("soup"); }
+  if (item === "cheeseburger") { for (const p of DISHES.burger.parts!) { make(p); touch("plate"); } make("cheese"); touch("plate"); return touch("plate"); }
+  if (d?.parts) { for (const p of d.parts) { make(p); touch("plate"); } return touch("plate"); }
+  touch(item);
+};
+for (const id of Object.keys(DISHES)) { H.hold = null; make(id === "pizza" ? "pizza" : id); ok((H.hold as string) === id, "作れる: " + ITEM_NAME[id]); }
+const imgs = [...Object.keys(ITEM_NAME).filter(i => i !== "patty").map(i => "item_" + i), ...E.s.shop.layout.map(s => "st_" + s.kind)];
+ok(imgs.every(n => existsSync(n + ".png")), "画像がそろっている: " + imgs.filter(n => !existsSync(n + ".png")));
+E.end(); const P0 = RoomCore.create("OOOOOO"); const o: any = structuredClone(P0.s); delete o.shop.unlocked;
+ok(new RoomCore(o).s.shop.unlocked.length === 0, "前の版の保存を読める(拡張)");

@@ -4,12 +4,9 @@ export const SPEED = 3.5;      // マス/秒
 export const HALF = 0.32;      // キャラクターの半径(マス)
 export const REACH = 0.6;      // 操作が届く距離(マス)
 
-export type Item = "bun" | "lettuce" | "cut" | "raw" | "cooked" | "burnt" | "burger" | "soup" | "tomato" | "tcut" | "cheese" | "salad" | "cheeseburger";
-export const ITEM_NAME: Record<Item, string> = {
-  bun: "パン", lettuce: "レタス", cut: "切レタス", raw: "生パティ", cooked: "焼パティ", burnt: "焦げ", burger: "バーガー", soup: "スープ",
-  tomato: "トマト", tcut: "切トマト", cheese: "チーズ", salad: "サラダ", cheeseburger: "チーズバーガー",
-};
-export type Kind = "bun" | "lettuce" | "patty" | "board" | "stove" | "plate" | "counter" | "trash" | "table" | "soup" | "tomato" | "cheese";
+import type { Dish, Item, Ingredient } from "./menu";
+export * from "./menu";
+export type Kind = string;
 export interface Station { id: string; kind: Kind; name: string; x: number; y: number; rot?: number; }
 const st = (id: string, kind: Kind, name: string, x: number, y: number): Station => ({ id, kind, name, x, y });
 export const defaultLayout = (): Station[] => [
@@ -24,10 +21,14 @@ export const defaultLayout = (): Station[] => [
 export const ZONE_W = 4;
 export const ZONE_PRICE = [2000, 4000];
 export const mapCols = (shop: { zones: number }) => COLS + ZONE_W * shop.zones;
-export const EQUIPMENT: Partial<Record<Kind, { name: string; price: number }>> = {
-  stove: { name: "コンロ", price: 800 }, board: { name: "まな板", price: 400 }, table: { name: "客席", price: 500 },
-  plate: { name: "盛付台", price: 300 }, counter: { name: "台", price: 100 },
+export const EQUIPMENT: Record<string, { name: string; price: number; limit: number; perZone: number }> = {
+  stove: { name: "コンロ", price: 800, limit: 2, perZone: 1 }, board: { name: "まな板", price: 400, limit: 2, perZone: 1 },
+  table: { name: "客席", price: 500, limit: 4, perZone: 2 }, plate: { name: "盛付台", price: 300, limit: 2, perZone: 1 },
+  counter: { name: "台", price: 100, limit: 4, perZone: 2 }, boil: { name: "茹で鍋", price: 600, limit: 1, perZone: 1 },
+  fryer: { name: "フライヤー", price: 900, limit: 1, perZone: 1 }, oven: { name: "オーブン", price: 1500, limit: 1, perZone: 1 },
+  cooker: { name: "炊飯器", price: 800, limit: 1, perZone: 1 }, mixer: { name: "ミキサー", price: 700, limit: 1, perZone: 1 },
 };
+export const equipLimit = (kind: string, zones: number) => EQUIPMENT[kind].limit + EQUIPMENT[kind].perZone * zones;
 export const SPAWN_TILES: [number, number][] = [[1, 1], [2, 1], [1, 2], [2, 2]];
 
 // すべての設備に歩いて届くか(届かない配置は認めない)
@@ -63,19 +64,8 @@ export function blocked(x: number, y: number, shop: { layout: Station[]; zones: 
 export interface SlotView { item: Item | null; parts: Item[]; cuts: number; sec: number; }
 export type TableState = "empty" | "order" | "wait" | "eat" | "pay" | "dirty";
 // 仕入れ(値段と量はすべて仮)
-export type Ingredient = "bun" | "lettuce" | "patty" | "tomato" | "cheese";
-export const INGREDIENTS: Ingredient[] = ["bun", "lettuce", "patty", "tomato", "cheese"];
-export const INGREDIENT_NAME: Record<Ingredient, string> = { bun: "パン", lettuce: "レタス", patty: "パティ", tomato: "トマト", cheese: "チーズ" };
-export const COST: Record<Ingredient, number> = { bun: 40, lettuce: 30, patty: 80, tomato: 40, cheese: 50 };
 export const LOT = 5;
 export const STOCK_MAX = 99;  // 食材ごとの上限
-export type Dish = "burger" | "soup" | "salad" | "cheeseburger";
-export const PRICE: Record<Dish, number> = { burger: 300, soup: 100, salad: 220, cheeseburger: 420 };
-export const NEEDS: Record<Dish, Ingredient[]> = {
-  burger: ["bun", "lettuce", "patty"], soup: [], salad: ["lettuce", "tomato"], cheeseburger: ["bun", "lettuce", "patty", "cheese"],
-};
-export const DISH_RANK: Record<Dish, number> = { burger: 1, soup: 1, salad: 2, cheeseburger: 3 };
-export const INGREDIENT_RANK: Record<Ingredient, number> = { bun: 1, lettuce: 1, patty: 1, tomato: 2, cheese: 3 };
 // ランク(名前と条件はすべて仮)。下がらない
 export const RANKS = [
   { name: "小さな食堂", total: 0, rep: 0, zones: 0, unlock: "" },
@@ -91,11 +81,11 @@ export const GUESTS: Record<Guest, { name: string; rank: number; patience: numbe
   family: { name: "家族連れ", rank: 2, patience: 1.25, pay: 1, dishes: 2 },
   gourmet: { name: "グルメ", rank: 3, patience: 1, pay: 1.5, dishes: 1 },
 };
-export interface Shop { money: number; stock: Record<Ingredient, number>; spent: number; boughtDay: Partial<Record<Ingredient, number>>; layout: Station[]; zones: number; nextId: number; rank: number; rep: number; total: number;
+export interface Shop { money: number; stock: Record<Ingredient, number>; spent: number; boughtDay: Partial<Record<Ingredient, number>>; unlocked: string[]; layout: Station[]; zones: number; nextId: number; rank: number; rep: number; total: number;
   farm: boolean; }
-export const newShop = (): Shop => ({ money: 1000, stock: { bun: 5, lettuce: 5, patty: 5, tomato: 0, cheese: 0 }, rank: 1, rep: 50, total: 0, farm: false, spent: 0, boughtDay: {}, layout: defaultLayout(), zones: 0, nextId: 4 });
+export const newShop = (): Shop => ({ money: 1000, stock: { bun: 5, lettuce: 5, patty: 5, tomato: 0, cheese: 0 }, rank: 1, rep: 50, total: 0, farm: false, unlocked: [], spent: 0, boughtDay: {}, layout: defaultLayout(), zones: 0, nextId: 4 });
 
-export interface Summary { sales: number; served: number; lost: number; happy: number; normal: number; unhappy: number; mistakes: number; perfect: number; rep: number; rankUp: boolean; farmed: number; }
+export interface Summary { sales: number; served: number; lost: number; happy: number; normal: number; unhappy: number; mistakes: number; perfect: number; rep: number; rankUp: boolean; farmed: number; newDishes: string[]; }
 export interface KitchenView {
   remain: number; lastOrder: boolean; sum: Summary;
   slots: Record<string, SlotView>; tables: Record<string, { state: TableState; sec: number; dishes: Dish[]; guest: Guest }>;

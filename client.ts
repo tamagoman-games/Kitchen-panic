@@ -1,9 +1,15 @@
 import * as Phaser from "phaser";
 import { IMAGE_KEYS } from "./keys";
 import { today, FARM_PRICE, FARM_RANK } from "./season";
-import { RANKS, GUESTS, INGREDIENT_RANK, ROWS, TILE, SPEED, EQUIPMENT, ZONE_PRICE, mapCols, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, STOCK_MAX, type RoomView, type Station, type Kind } from "./shared";
+import { RANKS, GUESTS, DISHES, PROCESS, available, unlocked, missing, equipLimit, ROWS, TILE, SPEED, EQUIPMENT, ZONE_PRICE, mapCols, ITEM_NAME, blocked, distance, reaches, INGREDIENTS, INGREDIENT_NAME, COST, LOT, STOCK_MAX, type RoomView, type Station, type Kind } from "./shared";
 
 const $ = (id: string) => document.getElementById(id)!;
+const addButton = (id: string, box: string, before?: string) => {
+  const b = document.createElement("button"); b.id = id;
+  $(box).insertBefore(b, before ? $(before) : null);
+};
+for (const i of INGREDIENTS) addButton("buy-" + i, "buys", "farm");
+for (const kind of Object.keys(EQUIPMENT)) addButton("eq-" + kind, "editBar", "rotate90");
 const input = (id: string) => $(id) as HTMLInputElement;
 
 let ws: WebSocket | null = null;
@@ -102,26 +108,25 @@ function render() {
   const next = RANKS[shop.rank];
   $("rank").textContent = `ランク${shop.rank} ${RANKS[shop.rank - 1].name} / 評判${shop.rep}` + (next
     ? ` / 次: 累計売上 ${shop.total}/${next.total}・評判${next.rep}${next.zones ? "・区画1つ解放" : ""}` : "(最高ランク)");
-  $("recipe").textContent = "注文を取る→料理を運ぶ→会計→片付け | バーガー: パン+切レタス+焼パティを盛付台" +
-    (shop.rank >= 2 ? " | サラダ: 切レタス+切トマト" : "") + (shop.rank >= 3 ? " | チーズバーガー: 完成したバーガーにチーズ" : "") + " | スープ: 鍋を3回";
+  renderBook();
   for (const i of INGREDIENTS) {
     const b = $("buy-" + i) as HTMLButtonElement;
     const n = Math.min(LOT, STOCK_MAX - shop.stock[i]);
     b.textContent = `${INGREDIENT_NAME[i]} ${shop.stock[i]} ` + (n > 0 ? `+${n} ¥${COST[i] * n}` : "(上限)");
     b.disabled = n <= 0 || shop.money < COST[i] * n;
-    b.hidden = shop.rank < INGREDIENT_RANK[i];
+    b.hidden = !available(shop, i);
   }
   // 画面外の客席もわかるように一覧で出す
   $("orders").hidden = room.phase !== "playing";
   $("orders").textContent = Object.entries(k.tables).filter(([, t]) => t.state !== "empty" && t.state !== "eat").map(([id, t]) =>
     `${room!.shop.layout.find(s => s.id === id)?.name ?? "客席"}:${t.state === "order" ? `${GUESTS[t.guest].name}の注文!` : t.state === "wait" ? `${t.dishes.map(d => ITEM_NAME[d]).join("と")}${t.sec}秒` : t.state === "pay" ? "会計" : "片付け"}`).join("  ") || "お客さん待ち";
-  $("orders").textContent += `  |  在庫 パン${shop.stock.bun} レタス${shop.stock.lettuce} 肉${shop.stock.patty}` + (shop.rank >= 2 ? ` トマト${shop.stock.tomato}` : "") + (shop.rank >= 3 ? ` チーズ${shop.stock.cheese}` : "");
+  $("orders").textContent += `  |  在庫 ${INGREDIENTS.filter(i => available(shop, i)).map(i => INGREDIENT_NAME[i] + shop.stock[i]).join(" ")}`;
   $("length").textContent = room.short ? "営業時間: お試し3分" : "営業時間: 5分";
   $("result").hidden = room.phase !== "result";
   if (room.phase === "result") {
     const s = k.sum;
     $("resultText").textContent = [`${room.day}日目の結果`, `売上 ¥${s.sales}`, `提供 ${s.served}品(上出来 ${s.perfect}) / 帰った客 ${s.lost}組 / 注文ミス ${s.mistakes}`,
-      `評判 ${shop.rep}(${s.rep >= 0 ? "+" : ""}${s.rep})`, ...(s.rankUp ? [`★ランクアップ! ${RANKS[shop.rank - 1].name}(解放: ${RANKS[shop.rank - 1].unlock})`] : []),
+      `評判 ${shop.rep}(${s.rep >= 0 ? "+" : ""}${s.rep})`, ...(s.newDishes?.length ? [`新メニュー: ${s.newDishes.map(d => ITEM_NAME[d]).join("・")}`] : []), ...(s.rankUp ? [`★ランクアップ! ${RANKS[shop.rank - 1].name}(解放: ${RANKS[shop.rank - 1].unlock})`] : []),
       `満足 ${s.happy} ・ ふつう ${s.normal} ・ 不満 ${s.unhappy}`,
       `農場の収穫 ${s.farmed ?? 0}個`,
       `支出(仕入れ・設備) ¥${shop.spent} / 利益 ¥${s.sales - shop.spent}`, `所持金 ¥${shop.money}(保存済み)`].join("\n");
@@ -154,7 +159,8 @@ function renderEdit() {
   $("editText").textContent = `所持金 ¥${shop.money} / ` + (sel ? `${sel.name}を選択中 → 空きマスをタップ` : "動かす設備をタップ");
   for (const [kind, eq] of Object.entries(EQUIPMENT)) {
     const b = $("eq-" + kind) as HTMLButtonElement;
-    b.textContent = `+${eq.name} ¥${eq.price}`; b.disabled = shop.money < eq.price;
+    const own = shop.layout.filter(s => s.kind === kind).length, max = equipLimit(kind, shop.zones);
+    b.textContent = `+${eq.name} ¥${eq.price} (${own}/${max})`; b.disabled = own >= max || shop.money < eq.price;
   }
   const votes = (a: string) => room!.vote?.action === a ? ` (同意${room!.vote.by.length}/2)` : "";
   const price = sel && EQUIPMENT[sel.kind]?.price;
@@ -173,6 +179,20 @@ function tapTile(x: number, y: number) {
   if (hit) selected = selected === hit.id ? "" : hit.id;
   else if (selected) send({ t: "moveStation", station: selected, x, y });
   renderEdit();
+}
+
+// レシピ帳: 解放済みの作り方と、足りない設備、次の解放条件
+function renderBook() {
+  const shop = room!.shop;
+  $("bookText").textContent = ["注文を取る→料理を運ぶ→会計→片付け", "",
+    ...Object.entries(DISHES).map(([id, d]) => {
+      if (unlocked(shop, id)) {
+        const lack = missing(shop, id).map(k => EQUIPMENT[k]?.name ?? k);
+        return `◎${d.name} ¥${d.price}: ${d.how}${lack.length ? `(${lack.join("・")}が必要)` : ""}`;
+      }
+      const o = d.open;
+      return `🔒${d.name}: ` + (o ? [`累計売上${o.total}`, o.rep ? `評判${o.rep}` : "", o.day ? `${o.day}日目` : "", o.zones ? "区画解放" : ""].filter(Boolean).join("・") : `ランク${d.rank}`);
+    })].join("\n");
 }
 
 // ---- マップ ----
@@ -266,9 +286,11 @@ class Kitchen extends Phaser.Scene {
       let list: [string, number, number, number][] = [], text = "";
       if (v.item) list = [["item_" + v.item, 0, -6, TILE * 0.7]];
       else if (v.parts.length) list = v.parts.map((p, n) => ["item_" + p, (n - (v.parts.length - 1) / 2) * 20, -6, 30]);
-      if (s.kind === "board" && (v.item === "lettuce" || v.item === "tomato")) text = `${v.cuts}/4`;
+      const proc = PROCESS[s.kind];
       if (s.kind === "soup" && v.cuts) text = `${v.cuts}/3`;
-      if (s.kind === "stove" && v.item) text = v.item === "raw" ? `${v.sec}秒` : v.item === "cooked" ? "できた!" : "焦げた";
+      else if (proc?.type === "tap" && v.cuts) text = `${v.cuts}/4`;
+      else if (proc?.type === "time" && v.item) text = v.sec ? `${v.sec}秒` : v.item === "burnt" ? "焦げた" : "できた!";
+      else if (proc && !v.item) text = s.name;
       const t = room.kitchen.tables[s.id];
       if (t && room.phase === "playing" && t.state !== "empty") {
         const guest = "guest_" + t.guest;
@@ -374,6 +396,8 @@ $("create").onclick = () => {
 };
 $("open").onclick = () => openShop("/api/open", { key: input("shopKey").value.replace(/[\s-]/g, "").toUpperCase() });
 $("edit").onclick = () => { editing = !editing; selected = ""; if (editing) send({ t: "ready", ready: false }); render(); };
+$("recipeBtn").onclick = () => { $("book").hidden = false; };
+$("bookClose").onclick = () => { $("book").hidden = true; };
 for (const kind of Object.keys(EQUIPMENT) as Kind[]) $("eq-" + kind).onclick = () => send({ t: "buyEq", kind });
 $("rotate90").onclick = () => send({ t: "rotate", station: selected });
 $("sell").onclick = () => send({ t: "sell", station: selected });

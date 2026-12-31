@@ -1,17 +1,14 @@
 // 料理と営業のルール。数値はすべて仮。
 import { today } from "./season";
-import { INGREDIENTS, PRICE, NEEDS, DISH_RANK, GUESTS, defaultLayout, reaches,
+import { INGREDIENTS, PRICE, DISHES, PROCESS, canMake, unlocked, GUESTS, defaultLayout, reaches,
   type Dish, type Guest, type Ingredient, type Item, type KitchenView, type TableState, type Summary, type Shop, type Station } from "./shared";
 
 export const CUTS = 4, COOK_MS = 6000, PERFECT_MS = 8500, BURN_MS = 12000;
 export const ORDER_PATIENCE = 40_000, FOOD_PATIENCE = 75_000, EXTRA_DISH_MS = 20_000, EAT_MS = 6000;
 export const LAST_ORDER_MS = 60_000, OVERTIME_MS = 60_000;
 const PEOPLE_RATE: Record<number, number> = { 2: 1.0, 3: 1.35, 4: 1.7 };
-const RECIPES: { dish: Dish; parts: Item[] }[] = [
-  { dish: "burger", parts: ["bun", "cut", "cooked"] }, { dish: "salad", parts: ["cut", "tcut"] },
-];
 
-export interface Slot { item: Item | null; cuts: number; since: number; parts: Item[]; stove?: boolean; q?: number; }
+export interface Slot { item: Item | null; cuts: number; since: number; parts: Item[]; kind: string; q?: number; }
 export interface Table { state: TableState; since: number; dishes: Dish[]; guest: Guest; bill: number; limit: number; }
 export interface Kitchen {
   clock: number; last: number; length: number; rate: number; nextGuest: number; over: boolean; orders: number; guests: number; mix?: Guest[];
@@ -25,16 +22,17 @@ export function newKitchen(length = 600_000, players = 2, layout: Station[] = de
   return {
     mix: d.mix,
     clock: 0, last: 0, length, rate: (PEOPLE_RATE[players] ?? 1) * (1 + 0.1 * (rank - 1)) * d.crowd, nextGuest: 3000, over: false, orders: 0, guests: 0,
-    sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0, mistakes: 0, perfect: 0, rep: 0, rankUp: false, farmed: 0 },
-    slots: Object.fromEntries(layout.filter(s => s.kind !== "table").map(s => [s.id, { item: null, cuts: 0, since: 0, parts: [], stove: s.kind === "stove" }])),
+    sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0, mistakes: 0, perfect: 0, rep: 0, rankUp: false, farmed: 0, newDishes: [] },
+    slots: Object.fromEntries(layout.filter(s => s.kind !== "table").map(s => [s.id, { item: null, cuts: 0, since: 0, parts: [], kind: s.kind }])),
     tables: Object.fromEntries(layout.filter(s => s.kind === "table").map(s => [s.id, { state: "empty", since: 0, dishes: [], guest: "student", bill: 0, limit: 0 }])),
   };
 }
 
-export function stoveItem(k: Kitchen, s: Slot): Item | null {
+// 時間で進む設備の中身(焼けた・焦げた)
+export function cookedItem(k: Kitchen, s: Slot): Item | null {
   if (!s.item) return null;
   const t = k.clock - s.since;
-  return t >= BURN_MS ? "burnt" : t >= COOK_MS ? "cooked" : "raw";
+  return t >= BURN_MS ? "burnt" : t >= COOK_MS ? PROCESS[s.kind].map[s.item] : s.item;
 }
 
 const set = (t: Table, state: TableState, clock: number, limit = 0) => { t.state = state; t.since = clock; t.limit = limit; };
@@ -75,7 +73,7 @@ export function finish(k: Kitchen) {
 
 // 注文: 解放済みで材料がある料理を順番に選ぶ。スープは常に出せる
 function chooseDish(k: Kitchen, shop: Shop): Dish {
-  const menu = (Object.keys(PRICE) as Dish[]).filter(d => DISH_RANK[d] <= shop.rank && NEEDS[d].every(i => (shop.stock[i] ?? 0) > 0));
+  const menu = Object.keys(DISHES).filter(d => canMake(shop, d));
   return menu[k.orders++ % menu.length];
 }
 
@@ -115,44 +113,47 @@ export function act(k: Kitchen, p: Holder, stationId: string, shop: Shop) {
   if (!s) return;
   const take = () => { p.hold = s.item; p.q = s.q; s.item = null; s.cuts = 0; };
   const put = () => { s.item = p.hold; s.q = p.q; p.hold = null; };
-  switch (st.kind) {
-    case "bun": case "lettuce": case "patty": case "tomato": case "cheese": {
-      const give: Item = st.kind === "patty" ? "raw" : st.kind;
-      const stock: Ingredient = st.kind;
-      // 取ると在庫が減り、そのまま戻すと在庫も戻る
-      if (!p.hold) { if ((shop.stock[stock] ?? 0) > 0) { shop.stock[stock]--; p.hold = give; p.q = 2; } }
-      else if (p.hold === give) { shop.stock[stock]++; p.hold = null; }
-      break;
+  const proc = PROCESS[st.kind];
+  if (proc?.type === "tap") {  // まな板・ミキサー: 置いて、手ぶらで連打
+    if (!s.item && p.hold && proc.map[p.hold]) put();
+    else if (s.item && !p.hold) {
+      if (!proc.map[s.item]) take();
+      else if (++s.cuts >= CUTS) { s.item = proc.map[s.item]; s.cuts = 0; }
     }
+    return;
+  }
+  if (proc) {  // 加熱する設備: 生のうちに取り出すと最初から
+    if (!s.item && p.hold && proc.map[p.hold]) { put(); s.since = k.clock; }
+    else if (s.item && !p.hold) { p.q = k.clock - s.since <= PERFECT_MS ? (s.q ?? 2) : 1; p.hold = cookedItem(k, s); s.item = null; }
+    return;
+  }
+  if (INGREDIENTS.includes(st.kind)) {
+    const give: Item = st.kind === "patty" ? "raw" : st.kind, stock: Ingredient = st.kind;
+    // 取ると在庫が減り、そのまま戻すと在庫も戻る
+    if (!p.hold) { if ((shop.stock[stock] ?? 0) > 0) { shop.stock[stock]--; p.hold = give; p.q = 2; } }
+    else if (p.hold === give) { shop.stock[stock]++; p.hold = null; }
+    return;
+  }
+  switch (st.kind) {
     case "soup":
       // 基本メニュー: 在庫を使わず、3回の操作で完成
       if (!p.hold && ++s.cuts >= 3) { s.cuts = 0; p.hold = "soup"; p.q = 2; }
       break;
-    case "board":
-      if (!s.item && (p.hold === "lettuce" || p.hold === "tomato")) put();
-      else if ((s.item === "lettuce" || s.item === "tomato") && !p.hold) { if (++s.cuts >= CUTS) s.item = s.item === "lettuce" ? "cut" : "tcut"; }
-      else if ((s.item === "cut" || s.item === "tcut") && !p.hold) take();
-      break;
-    case "stove":
-      // 生焼けを取り上げると、焼き時間は最初からになる
-      if (!s.item && p.hold === "raw") { put(); s.since = k.clock; }
-      else if (s.item && !p.hold) { p.q = k.clock - s.since <= PERFECT_MS ? 2 : 1; p.hold = stoveItem(k, s); s.item = null; }
-      break;
-    case "plate": {
-      const fits = (parts: Item[]) => RECIPES.filter(r => DISH_RANK[r.dish] <= shop.rank).find(r => parts.every(x => r.parts.includes(x)));
-      if (s.item === "burger" && p.hold === "cheese" && shop.rank >= DISH_RANK.cheeseburger) { s.item = "cheeseburger"; p.hold = null; }
+    case "plate":
+      if (s.item === "burger" && p.hold === "cheese" && unlocked(shop, "cheeseburger")) { s.item = "cheeseburger"; p.hold = null; }
       else if (s.item) { if (!p.hold) take(); }
       else if (p.hold) {
-        const next = [...s.parts, p.hold], r = !s.parts.includes(p.hold) && fits(next);
-        if (!r) return;
-        if (p.hold === "cooked") s.q = p.q;
+        const next = [...s.parts, p.hold];
+        const id = !s.parts.includes(p.hold) && Object.keys(DISHES).find(d => unlocked(shop, d) && DISHES[d].parts && next.every(x => DISHES[d].parts!.includes(x)));
+        if (!id) return;
+        // 出来栄えは、いちばん悪い材料に合わせる
+        s.q = Math.min(s.parts.length ? (s.q ?? 2) : 2, p.q ?? 2);
         s.parts = next; p.hold = null;
-        if (r.parts.length === next.length) { s.parts = []; s.item = r.dish; }
+        if (DISHES[id].parts!.length === next.length) { s.parts = []; s.item = DISHES[id].makes ?? id; }
       } else if (s.parts.length) {  // 手ぶらなら載せた材料を1つ戻す
         p.hold = s.parts.pop()!; p.q = s.q;
       }
       break;
-    }
     case "counter":
       if (!s.item && p.hold) put(); else if (s.item && !p.hold) take();
       break;
@@ -168,10 +169,10 @@ export function kitchenView(k: Kitchen): KitchenView {
     lastOrder: k.clock >= k.length - LAST_ORDER_MS,
     sum: k.sum,
     slots: Object.fromEntries(Object.entries(k.slots).map(([id, s]) => {
-      const stove = s.stove ?? id === "stove";
+      const timed = PROCESS[s.kind]?.type === "time" && !!s.item;
       return [id, {
-        item: stove ? stoveItem(k, s) : s.item, parts: s.parts, cuts: s.cuts,
-        sec: stove && s.item ? Math.max(0, Math.ceil((COOK_MS - (k.clock - s.since)) / 1000)) : 0,
+        item: timed ? cookedItem(k, s) : s.item, parts: s.parts, cuts: s.cuts,
+        sec: timed ? Math.max(0, Math.ceil((COOK_MS - (k.clock - s.since)) / 1000)) : 0,
       }];
     })),
     tables: Object.fromEntries(Object.entries(k.tables).map(([id, t]) => {
