@@ -137,10 +137,10 @@ export class RoomCore {
     this.s.phase = "lobby"; this.s.day++; this.s.kitchen = newKitchen(); this.s.shop.spent = 0;
   }
 
-  buy(item: string) {  // 仕入れは準備中だけ。上限は99個、所持金はマイナスにしない
+  buy(item: string, lot: unknown = LOT) {  // 仕入れは準備中だけ。上限は99個、所持金はマイナスにしない
     const i = INGREDIENTS.find(x => x === item) as Ingredient | undefined, shop = this.s.shop;
     if (this.s.phase !== "lobby" || !i || !available(shop, i)) return;
-    const n = Math.min(LOT, STOCK_MAX - shop.stock[i]);
+    const n = Math.min(lot === 20 ? 20 : LOT, STOCK_MAX - shop.stock[i]);
     if (n <= 0 || shop.money < COST[i] * n) return;
     shop.money -= COST[i] * n; shop.spent += COST[i] * n;
     shop.stock[i] += n; shop.boughtDay[i] = this.s.day;

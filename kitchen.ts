@@ -3,7 +3,8 @@ import { today } from "./season";
 import { INGREDIENTS, PRICE, DISHES, PROCESS, canMake, unlocked, GUESTS, defaultLayout, reaches,
   type Dish, type Guest, type Ingredient, type Item, type KitchenView, type TableState, type Summary, type Shop, type Station } from "./shared";
 
-export const CUTS = 4, COOK_MS = 6000, PERFECT_MS = 8500, BURN_MS = 12000;
+export const CUTS = 4, COOK_MS = 6000, PERFECT_MS = 8500, BURN_MS = 15000;
+export const STEP_MS = 4000;  // 手間のかかる料理ほど長く待ってくれる
 export const ORDER_PATIENCE = 40_000, FOOD_PATIENCE = 75_000, EXTRA_DISH_MS = 20_000, EAT_MS = 6000;
 export const LAST_ORDER_MS = 60_000, OVERTIME_MS = 60_000;
 const PEOPLE_RATE: Record<number, number> = { 2: 1.0, 3: 1.35, 4: 1.7 };
@@ -12,6 +13,7 @@ export interface Slot { item: Item | null; cuts: number; since: number; parts: I
 export interface Table { state: TableState; since: number; dishes: Dish[]; guest: Guest; bill: number; limit: number; }
 export interface Kitchen {
   clock: number; last: number; length: number; rate: number; nextGuest: number; over: boolean; orders: number; guests: number; mix?: Guest[];
+  players?: number; day?: number; groups?: number;
   sum: Summary; slots: Record<string, Slot>; tables: Record<string, Table>;
 }
 // q は料理の出来(2=ちょうど、1=焼きすぎ気味)
@@ -20,7 +22,7 @@ export interface Holder { hold: Item | null; x: number; y: number; q?: number; }
 export function newKitchen(length = 600_000, players = 2, layout: Station[] = defaultLayout(), rank = 1, day = 1): Kitchen {
   const d = today(day, rank);
   return {
-    mix: d.mix,
+    mix: d.mix, players, day, groups: 0,
     clock: 0, last: 0, length, rate: (PEOPLE_RATE[players] ?? 1) * (1 + 0.1 * (rank - 1)) * d.crowd, nextGuest: 3000, over: false, orders: 0, guests: 0,
     sum: { sales: 0, served: 0, lost: 0, happy: 0, normal: 0, unhappy: 0, mistakes: 0, perfect: 0, rep: 0, rankUp: false, farmed: 0, newDishes: [] },
     slots: Object.fromEntries(layout.filter(s => s.kind !== "table").map(s => [s.id, { item: null, cuts: 0, since: 0, parts: [], kind: s.kind }])),
@@ -43,8 +45,19 @@ export function update(k: Kitchen, rank = 1) {
   const tables = Object.values(k.tables);
   for (const t of tables) {
     const age = k.clock - t.since;
-    if ((t.state === "order" || t.state === "wait") && age >= t.limit) { set(t, "empty", k.clock); k.sum.lost++; k.sum.rep -= 3; }
+    if ((t.state === "order" || t.state === "wait") && age >= t.limit) { k.sum.sales += t.bill;  // 出した分は払って帰る
+      set(t, "empty", k.clock); k.sum.lost++; k.sum.rep -= 3; }
     else if (t.state === "eat" && age >= EAT_MS) set(t, "pay", k.clock);
+  }
+  // 団体客: 2日目から1日1組(土日は2組)、昼の混む時間に来る
+  const times = d2(k);
+  const next = times[k.groups ?? 0];
+  if (next !== undefined && k.clock >= k.length * next && k.clock < k.length - LAST_ORDER_MS) {
+    const free = tables.find(t => t.state === "empty");
+    if (free) {
+      free.guest = "group"; free.dishes = []; free.bill = 0; k.groups = (k.groups ?? 0) + 1;
+      set(free, "order", k.clock, ORDER_PATIENCE * GUESTS.group.patience);
+    }
   }
   // 混雑の波: 最初は落ち着き、中盤がピーク
   if (k.clock < k.length - LAST_ORDER_MS && k.clock >= k.nextGuest) {
@@ -64,6 +77,12 @@ export function update(k: Kitchen, rank = 1) {
   if (k.clock >= k.length + OVERTIME_MS || (k.clock >= k.length && !waiting)) finish(k);
 }
 
+function d2(k: Kitchen): number[] {
+  const day = k.day ?? 1;
+  if (day < 2) return [];
+  return day % 7 === 6 || day % 7 === 0 ? [0.3, 0.55] : [0.4];
+}
+
 export function finish(k: Kitchen) {
   if (k.over) return;
   // 食事中・会計待ちの分は自動で売上に入れる
@@ -73,8 +92,11 @@ export function finish(k: Kitchen) {
 
 // 注文: 解放済みで材料がある料理を順番に選ぶ。スープは常に出せる
 function chooseDish(k: Kitchen, shop: Shop): Dish {
-  const menu = Object.keys(DISHES).filter(d => canMake(shop, d));
-  return menu[k.orders++ % menu.length];
+  const menu = Object.keys(DISHES).filter(d => d !== "soup" && canMake(shop, d));
+  const n = k.orders++;
+  // スープは材料切れのときと、5回に1回だけ
+  if (!menu.length || n % 5 === 4) return "soup";
+  return menu[(n - Math.floor(n / 5)) % menu.length];
 }
 
 // 1回の「操作」。サーバーが1件ずつ順番に処理する
@@ -87,8 +109,11 @@ export function act(k: Kitchen, p: Holder, stationId: string, shop: Shop) {
     if (!t) return;
     const guest = GUESTS[t.guest];
     if (t.state === "order") {  // 何か持っていても注文は取れる
-      t.dishes = Array.from({ length: guest.dishes }, () => chooseDish(k, shop));
-      set(t, "wait", k.clock, FOOD_PATIENCE * guest.patience + EXTRA_DISH_MS * (guest.dishes - 1));
+      // 団体客の注文数は人数で変える
+      const count = t.guest === "group" && (k.players ?? 2) >= 3 ? 4 : guest.dishes;
+      t.dishes = Array.from({ length: count }, () => chooseDish(k, shop));
+      const steps = t.dishes.reduce((n, d) => n + Math.max(0, DISHES[d].at.length - 2), 0);
+      set(t, "wait", k.clock, FOOD_PATIENCE * guest.patience + EXTRA_DISH_MS * (count - 1) + STEP_MS * steps);
     } else if (t.state === "wait" && p.hold) {
       const i = t.dishes.indexOf(p.hold as Dish);
       if (i < 0) {  // 注文ミス。料理は手元に残る
@@ -101,6 +126,7 @@ export function act(k: Kitchen, p: Holder, stationId: string, shop: Shop) {
       if (perfect) { k.sum.perfect++; k.sum.rep += 1; }
       if (t.guest === "gourmet") k.sum.rep += perfect ? 1 : -2;
       if (t.dishes.length) return;
+      if (t.guest === "group") k.sum.rep += 3;
       const used = (k.clock - t.since) / t.limit;
       if (used < 0.4) { k.sum.happy++; k.sum.rep += 2; } else if (used < 0.75) { k.sum.normal++; k.sum.rep += 1; } else { k.sum.unhappy++; k.sum.rep -= 1; }
       set(t, "eat", k.clock);

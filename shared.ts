@@ -74,11 +74,12 @@ export const RANKS = [
   { name: "名店", total: 7500, rep: 75, zones: 1, unlock: "来店がさらに増える" },
 ];
 // 客層: patience は待てる時間の倍率、pay は支払いの倍率、dishes は注文数
-export type Guest = "student" | "worker" | "family" | "gourmet";
+export type Guest = "student" | "worker" | "family" | "gourmet" | "group";
 export const GUESTS: Record<Guest, { name: string; rank: number; patience: number; pay: number; dishes: number }> = {
   student: { name: "学生", rank: 1, patience: 1, pay: 1, dishes: 1 },
   worker: { name: "会社員", rank: 1, patience: 0.75, pay: 1.2, dishes: 1 },
   family: { name: "家族連れ", rank: 2, patience: 1.25, pay: 1, dishes: 2 },
+  group: { name: "団体客", rank: 99, patience: 1.3, pay: 1.2, dishes: 3 },  // 決まった時間にだけ来る
   gourmet: { name: "グルメ", rank: 3, patience: 1, pay: 1.5, dishes: 1 },
 };
 export interface Shop { money: number; stock: Record<Ingredient, number>; spent: number; boughtDay: Partial<Record<Ingredient, number>>; unlocked: string[]; layout: Station[]; zones: number; nextId: number; rank: number; rep: number; total: number;

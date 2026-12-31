@@ -47,7 +47,7 @@ at("t1"); ok(k().sum.served === 1 && k().sum.happy === 1, "提供と満足度");
 wait(6000); at("t1"); ok(k().sum.sales === 300, "会計"); at("t1"); ok(k().tables.t1.state === "empty", "片付け");
 at("patty"); at("stove"); g.disconnect("p1", now);
 const before = k().clock; wait(20000); ok(k().clock === before, "一時停止中は時間が進まない");
-g.join("b", "", "b", now); at("stove"); at("stove"); wait(12000); at("stove"); ok((me.hold as string) === "burnt", "焼きすぎると焦げる"); at("trash");
+g.join("b", "", "b", now); at("stove"); at("stove"); wait(15000); at("stove"); ok((me.hold as string) === "burnt", "焼きすぎると焦げる"); at("trash");
 wait(700_000); ok(g.s.phase === "result" && k().sum.lost > 0, "時間切れで集計になる");
 ok("id" in g.join("c", "", "c", now), "集計中は途中参加できる");
 g.nextDay(); ok((g.s.phase as string) === "lobby" && g.s.day === 2, "次の日へ");
@@ -151,3 +151,15 @@ const imgs = [...Object.keys(ITEM_NAME).filter(i => i !== "patty").map(i => "ite
 ok(imgs.every(n => existsSync(n + ".png")), "画像がそろっている: " + imgs.filter(n => !existsSync(n + ".png")));
 E.end(); const P0 = RoomCore.create("OOOOOO"); const o: any = structuredClone(P0.s); delete o.shop.unlocked;
 ok(new RoomCore(o).s.shop.unlocked.length === 0, "前の版の保存を読める(拡張)");
+// ---- 団体客と調整 ----
+const Gp = RoomCore.create("GPGPGP"); Gp.join("a", "", "a", 0); Gp.join("b", "", "b", 0); Gp.s.day = 2;
+Gp.setReady("p0", true, 0); Gp.setReady("p1", true, 0); let gm = 0;
+while (!Object.values(Gp.s.kitchen.tables).some(t => t.guest === "group" && t.state === "order") && gm < 250_000) Gp.tick(gm += 500);
+const gid = Object.keys(Gp.s.kitchen.tables).find(i => Gp.s.kitchen.tables[i].guest === "group")!;
+ok(!!gid, "2日目は団体客が来る");
+const gs = Gp.s.shop.layout.find(s => s.id === gid)!, gp = Gp.s.players[0]; gp.x = gs.x - 0.4; gp.y = gs.y + 0.5; Gp.act("p0", gid, gm);
+ok(Gp.s.kitchen.tables[gid].dishes.length === 3, "団体客は3品(2人のとき)");
+const gt = Gp.s.kitchen.tables[gid]; gp.hold = gt.dishes[0]; Gp.act("p0", gid, gm); const paid = gt.bill, before2 = Gp.s.kitchen.sum.sales;
+for (let i = 0; i < 400 && gt.state === "wait"; i++) Gp.tick(gm += 500);
+ok(Gp.s.kitchen.sum.sales - before2 >= paid && paid > 0, "帰っても出した分は支払う");
+Gp.end(); Gp.nextDay(); Gp.s.shop.money = 5000; Gp.buy("bun", 20); ok(Gp.s.shop.spent === 800, "20個まとめ買い");

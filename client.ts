@@ -18,6 +18,7 @@ let me = { x: 1.5, y: 1.5 }, lastRecv = 0, synced = false;
 const keys = new Set<string>();
 const stick = { x: 0, y: 0 };
 let target: Station | null = null;
+let lot = 5;  // まとめ買いの個数
 let follow = true;  // 自分を追いかけて拡大
 let editing = false;
 let selected = "";
@@ -111,7 +112,7 @@ function render() {
   renderBook();
   for (const i of INGREDIENTS) {
     const b = $("buy-" + i) as HTMLButtonElement;
-    const n = Math.min(LOT, STOCK_MAX - shop.stock[i]);
+    const n = Math.min(lot, STOCK_MAX - shop.stock[i]);
     b.textContent = `${INGREDIENT_NAME[i]} ${shop.stock[i]} ` + (n > 0 ? `+${n} ¥${COST[i] * n}` : "(上限)");
     b.disabled = n <= 0 || shop.money < COST[i] * n;
     b.hidden = !available(shop, i);
@@ -240,7 +241,7 @@ class Kitchen extends Phaser.Scene {
       }
       this.spots.set(s.id, {
         base: this.add.image(cx, cy, "st_" + s.kind).setDisplaySize(TILE, TILE).setDepth(1),
-        icons: [0, 1, 2].map(() => this.add.image(cx, cy, "floor").setVisible(false).setDepth(2)),
+        icons: [0, 1, 2, 3, 4].map(() => this.add.image(cx, cy, "floor").setVisible(false).setDepth(2)),
         text: this.add.text(cx, (s.y + 1) * TILE - 2, "", { resolution: 2, fontSize: "16px", color: "#fff", align: "center", stroke: "#5a3a2a", strokeThickness: 4 }).setOrigin(0.5, 1).setDepth(2.5),
       });
     }
@@ -295,7 +296,8 @@ class Kitchen extends Phaser.Scene {
       if (t && room.phase === "playing" && t.state !== "empty") {
         const guest = "guest_" + t.guest;
         if (t.state === "wait") {
-          list = [[guest, -16, -14, 34], ...t.dishes.map((d, n): [string, number, number, number] => ["item_" + d, 16, -14 + n * 24, 32])];
+          // 左に客、右に注文を2列で並べる
+          list = [[guest, -20, -12, 32], ...t.dishes.map((d, n): [string, number, number, number] => ["item_" + d, 6 + (n % 2) * 22, -18 + Math.floor(n / 2) * 24, 24])];
           text = `${t.sec}`;
         } else if (t.state === "dirty") text = "片付け";
         else {
@@ -396,6 +398,7 @@ $("create").onclick = () => {
 };
 $("open").onclick = () => openShop("/api/open", { key: input("shopKey").value.replace(/[\s-]/g, "").toUpperCase() });
 $("edit").onclick = () => { editing = !editing; selected = ""; if (editing) send({ t: "ready", ready: false }); render(); };
+$("lot").onclick = () => { lot = lot === 5 ? 20 : 5; $("lot").textContent = `まとめ買い ${lot}個`; render(); };
 $("recipeBtn").onclick = () => { $("book").hidden = false; };
 $("bookClose").onclick = () => { $("book").hidden = true; };
 for (const kind of Object.keys(EQUIPMENT) as Kind[]) $("eq-" + kind).onclick = () => send({ t: "buyEq", kind });
@@ -403,7 +406,7 @@ $("rotate90").onclick = () => send({ t: "rotate", station: selected });
 $("sell").onclick = () => send({ t: "sell", station: selected });
 $("unlock").onclick = () => send({ t: "unlock" });
 $("farm").onclick = () => send({ t: "farm" });
-for (const i of INGREDIENTS) $("buy-" + i).onclick = () => send({ t: "buy", item: i });
+for (const i of INGREDIENTS) $("buy-" + i).onclick = () => send({ t: "buy", item: i, lot });
 $("view").onclick = () => { follow = !follow; $("view").textContent = follow ? "全体を見る" : "拡大する"; };
 $("copyKey").onclick = async () => {
   const key = load("local", "kp-shopkey") || input("shopKey").value;

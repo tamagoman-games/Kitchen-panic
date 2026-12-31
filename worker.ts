@@ -165,7 +165,7 @@ export class Room {
     else if (m.t === "consent") core.consent(id, now);
     else if (m.t === "end") core.end();
     else if (m.t === "next") core.nextDay();
-    else if (m.t === "buy" && typeof m.item === "string") core.buy(m.item);
+    else if (m.t === "buy" && typeof m.item === "string") core.buy(m.item, m.lot);
     else if (m.t === "moveStation") core.moveStation(id, String(m.station), m.x, m.y);
     else if (m.t === "rotate") core.rotate(id, String(m.station));
     else if (m.t === "buyEq") core.buyEquipment(id, String(m.kind));
